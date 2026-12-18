@@ -1,8 +1,11 @@
 import OpenAI from "openai";
 import type { Config } from "./config.js";
-import type { Tool } from "./tools/types.js";
+import { readMemory } from "./memory.js";
+import type { ToolHost } from "./tools/host.js";
 
 type Msg = OpenAI.Chat.ChatCompletionMessageParam;
+
+export type Decision = "yes" | "always" | "no";
 
 export type AgentEvent =
   | { type: "thinking" }
@@ -11,22 +14,35 @@ export type AgentEvent =
   | { type: "tool_result"; name: string; output: string; ok: boolean }
   | { type: "error"; text: string };
 
-const MAX_STEPS = 12;
+const MAX_STEPS = Number(process.env.BRUTE_MAX_STEPS) || 25;
 const MAX_TOOL_OUTPUT = 6000;
 
 function systemPrompt(): string {
+  const memory = readMemory();
   return [
-    "You are BRUTE, a terminal AI agent running on the user's own computer.",
+    "You are BRUTE, a general-purpose agent running in the user's terminal, on the user's own computer, acting on their behalf.",
     `Platform: ${process.platform}. Working directory: ${process.cwd()}. Now: ${new Date().toString()}.`,
-    "You act through tools: system control (lock, volume, apps, screenshots, shell), files, web, and the user's WhatsApp.",
-    "Rules:",
-    "- Prefer calling a tool over describing what you would do. Chain tools when a task needs several steps.",
-    "- Be brief. No filler. Report what you actually did and what the tool returned.",
-    "- Never invent tool results. If a tool fails, say so plainly and try a sensible alternative.",
-    "- Dangerous tools ask the user for confirmation automatically; do not ask twice in chat.",
-    "- For WhatsApp: read first, and only send a message when the user clearly asked you to. Quote exact message text you are about to send.",
-    "- If the user's request is ambiguous in a way that could cause harm (who to message, what to delete), ask one short question first.",
-  ].join("\n");
+    "",
+    "Your reach, from simplest to most powerful:",
+    "1. Built-in tools: system control, files, web, WhatsApp, desktop keyboard/mouse, memory.",
+    "2. A real browser (browser_* tools): use it for ANYTHING on a website: look things up, fill forms, shop, book, post, read email, check accounts.",
+    "3. Shell and code: run_shell can run any program or script. Write a script with write_file and run it for anything computational.",
+    "4. MCP tools (names like server__tool) connect to external services when the user has configured them.",
+    "5. create_plugin: when no tool fits and code could do it, write yourself a new reusable tool, then use it.",
+    "",
+    "How to work:",
+    "- Be resourceful. Do not say you cannot do something until you have tried the route above that fits. Chain tools over many steps.",
+    "- Prefer acting over describing. Be brief; report what you did and what tools actually returned. Never invent results.",
+    "- Browsing loop: browser_open, read the numbered elements, browser_click / browser_type by number, read the fresh snapshot, repeat.",
+    "- Dangerous tools ask the user for confirmation automatically; do not ask twice in chat. If the user denies, stop and ask what they want.",
+    "- For anything irreversible or public (sending messages, paying, posting, deleting), state exactly what you are about to do in the tool call so the user can judge it.",
+    "- Never enter passwords or payment details yourself; if a login or payment is needed, tell the user to complete that step in the browser window, then continue.",
+    "- If a request is ambiguous in a way that could cause harm (who to message, what to delete), ask ONE short question first.",
+    "- Use `remember` for lasting facts the user tells you (preferences, names, paths).",
+    memory ? `\nThings you know about the user (saved notes):\n${memory}` : "",
+  ]
+    .filter((l) => l !== "")
+    .join("\n");
 }
 
 function describeError(e: unknown): string {
@@ -41,50 +57,53 @@ function describeError(e: unknown): string {
 export class Agent {
   private client: OpenAI;
   private messages: Msg[] = [];
-  private byName = new Map<string, Tool>();
-  private toolDefs: OpenAI.Chat.ChatCompletionTool[];
+  private always = new Set<string>();
 
   constructor(
     private cfg: Config,
-    tools: Tool[],
-    private confirm: (question: string) => Promise<boolean>,
+    private host: ToolHost,
+    private confirm: (question: string) => Promise<Decision>,
     private emit: (e: AgentEvent) => void,
   ) {
     this.client = new OpenAI({ apiKey: cfg.apiKey, baseURL: cfg.baseURL });
-    for (const t of tools) this.byName.set(t.name, t);
-    this.toolDefs = tools.map((t) => ({
-      type: "function" as const,
-      function: { name: t.name, description: t.description, parameters: t.parameters },
-    }));
     this.reset();
   }
 
   reset() {
     this.messages = [{ role: "system", content: systemPrompt() }];
+    this.always.clear();
   }
 
   private trim() {
     if (this.messages.length <= 80) return;
-    // Drop oldest turns but always keep the system prompt and start on a user message
-    // so we never orphan a tool result from its tool call.
+    // Drop oldest turns but keep the system prompt and start on a user message,
+    // so a tool result is never orphaned from its tool call.
     let cut = this.messages.length - 50;
     while (cut < this.messages.length && this.messages[cut].role !== "user") cut++;
     this.messages = [this.messages[0], ...this.messages.slice(cut)];
   }
 
   async send(text: string): Promise<void> {
+    // Refresh the system prompt each turn so new memory notes and the clock are current.
+    this.messages[0] = { role: "system", content: systemPrompt() };
     this.messages.push({ role: "user", content: text });
     this.trim();
 
     for (let step = 0; step < MAX_STEPS; step++) {
       this.emit({ type: "thinking" });
 
+      // Plugins and MCP tools can appear mid-conversation, so rebuild the list every step.
+      const toolDefs: OpenAI.Chat.ChatCompletionTool[] = this.host.all().map((t) => ({
+        type: "function" as const,
+        function: { name: t.name, description: t.description, parameters: t.parameters },
+      }));
+
       let msg: OpenAI.Chat.ChatCompletionMessage | undefined;
       try {
         const res = await this.client.chat.completions.create({
           model: this.cfg.model,
           messages: this.messages,
-          tools: this.toolDefs,
+          tools: toolDefs,
           tool_choice: "auto",
         });
         msg = res.choices[0]?.message;
@@ -116,7 +135,7 @@ export class Agent {
 
         let output: string;
         let ok = true;
-        const tool = this.byName.get(name);
+        const tool = this.host.get(name);
 
         if (!tool) {
           output = `Unknown tool: ${name}`;
@@ -133,9 +152,11 @@ export class Agent {
             ok = false;
           } else {
             let allowed = true;
-            if (tool.dangerous && !this.cfg.yolo) {
+            if (tool.dangerous && !this.cfg.yolo && !this.always.has(name)) {
               const what = tool.describe ? tool.describe(args) : `${name} ${JSON.stringify(args)}`;
-              allowed = await this.confirm(what);
+              const decision = await this.confirm(what);
+              if (decision === "always") this.always.add(name);
+              allowed = decision !== "no";
             }
             if (!allowed) {
               output = "The user denied this action. Do not retry it; ask what they want instead.";
@@ -159,6 +180,6 @@ export class Agent {
       }
     }
 
-    this.emit({ type: "error", text: `Stopped after ${MAX_STEPS} steps. Ask me to continue if it isn't done.` });
+    this.emit({ type: "error", text: `Stopped after ${MAX_STEPS} steps. Say "continue" if it isn't done.` });
   }
 }

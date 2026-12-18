@@ -39,7 +39,7 @@ export const fileTools: Tool[] = [
       if (!entries.length) return "(empty)";
       return entries
         .slice(0, 200)
-        .map((e) => `${e.isDirectory() ? "[dir] " : "      "}${e.name}`)
+        .map((e) => `${e.name}${e.isDirectory() ? "/" : ""}`)
         .join("\n");
     },
   },

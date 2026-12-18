@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, Static, Text, useApp, useInput, useStdout } from "ink";
 import TextInput from "ink-text-input";
 import { createRequire } from "node:module";
-import { Agent, type AgentEvent } from "../agent.js";
+import { Agent, type AgentEvent, type Decision } from "../agent.js";
 import type { Config } from "../config.js";
+import { connectMcp } from "../mcp.js";
+import { readMemory } from "../memory.js";
 import { C } from "../theme.js";
-import { buildTools } from "../tools/index.js";
-import { WhatsApp, type WAStatus } from "../whatsapp.js";
+import type { ToolHost } from "../tools/host.js";
+import type { WhatsApp, WAStatus } from "../whatsapp.js";
 import { Banner } from "./Banner.js";
 import { BrutalBox } from "./BrutalBox.js";
 import { BruteCap, Cap, ErrCap, InfoCap, ToolCap, WaCap, YouCap } from "./Cap.js";
@@ -43,15 +45,19 @@ function compactArgs(raw: string): string {
   }
 }
 
-function Line({ item, cfg }: { item: Item; cfg: Config }) {
+// <Static> output is not width-constrained by Ink, so every line gets an explicit width.
+// Without it, long text is hard-wrapped by the terminal and lands under the badge column.
+function Line({ item, cfg, width }: { item: Item; cfg: Config; width: number }) {
   if (item.kind === "banner") return <Banner model={cfg.model} provider={cfg.providerLabel} />;
 
   if (item.kind === "result") {
     return (
-      <Box>
+      <Box width={width}>
         <Box width={10} flexShrink={0} />
-        <Text color={item.ok ? C.green : C.red}>↳ </Text>
-        <Box flexShrink={1}>
+        <Box width={2} flexShrink={0}>
+          <Text color={item.ok ? C.green : C.red}>↳ </Text>
+        </Box>
+        <Box flexGrow={1} flexShrink={1}>
           <Text color={C.dim}>{item.text}</Text>
         </Box>
       </Box>
@@ -73,11 +79,11 @@ function Line({ item, cfg }: { item: Item; cfg: Config }) {
     C.paper;
 
   return (
-    <Box marginTop={item.kind === "user" ? 1 : 0}>
+    <Box width={width} marginTop={item.kind === "user" ? 1 : 0}>
       <Box width={10} flexShrink={0}>
         {cap}
       </Box>
-      <Box flexShrink={1}>
+      <Box flexGrow={1} flexShrink={1}>
         <Text color={color}>{item.text}</Text>
       </Box>
     </Box>
@@ -90,7 +96,7 @@ function statusColor(s: WAStatus): string {
   return C.red;
 }
 
-export function App({ cfg }: { cfg: Config }) {
+export function App({ cfg, wa, host }: { cfg: Config; wa: WhatsApp; host: ToolHost }) {
   const { exit } = useApp();
   const { stdout } = useStdout();
   const cols = stdout?.columns ?? 100;
@@ -101,7 +107,7 @@ export function App({ cfg }: { cfg: Config }) {
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
   const [tick, setTick] = useState(0);
-  const [pending, setPending] = useState<{ q: string; resolve: (ok: boolean) => void } | null>(null);
+  const [pending, setPending] = useState<{ q: string; resolve: (d: Decision) => void } | null>(null);
   const [waStatus, setWaStatus] = useState<WAStatus>("idle");
   const [qrArt, setQrArt] = useState<string | null>(null);
 
@@ -109,18 +115,13 @@ export function App({ cfg }: { cfg: Config }) {
     setItems((prev) => [...prev, { id: idRef.current++, kind, text, ok }]);
   }, []);
 
-  // One WhatsApp client and one agent for the lifetime of the app.
-  const waRef = useRef<WhatsApp>();
-  if (!waRef.current) waRef.current = new WhatsApp();
-  const wa = waRef.current;
-
+  // One agent for the lifetime of the app.
   const agentRef = useRef<Agent>();
-  const toolsRef = useRef(buildTools(wa));
   if (!agentRef.current) {
     agentRef.current = new Agent(
       cfg,
-      toolsRef.current,
-      (q) => new Promise<boolean>((resolve) => setPending({ q, resolve })),
+      host,
+      (q) => new Promise<Decision>((resolve) => setPending({ q, resolve })),
       (e: AgentEvent) => {
         if (e.type === "assistant") push("assistant", e.text);
         else if (e.type === "tool_call") push("tool", `${e.name} ${compactArgs(e.args)}`);
@@ -163,6 +164,19 @@ export function App({ cfg }: { cfg: Config }) {
     };
   }, [wa, push]);
 
+  // Load plugins and MCP servers in the background so startup stays instant.
+  useEffect(() => {
+    void (async () => {
+      const p = await host.reloadPlugins();
+      if (p.count) push("info", `Loaded ${p.count} plugin tool(s): ${host.pluginNames().join(", ")}`);
+      p.errors.forEach((e) => push("error", `Plugin ${e}`));
+      const m = await connectMcp();
+      host.setMcp(m.tools, m.close);
+      if (m.servers.length) push("info", `MCP: ${m.tools.length} tool(s) from ${m.servers.join(", ")}`);
+      m.errors.forEach((e) => push("error", `MCP ${e}`));
+    })().catch((e) => push("error", `Startup: ${(e as Error).message}`));
+  }, [host, push]);
+
   // Spinner
   useEffect(() => {
     if (!busy) return;
@@ -176,10 +190,13 @@ export function App({ cfg }: { cfg: Config }) {
       if (!pending) return;
       const k = input.toLowerCase();
       if (k === "y") {
-        pending.resolve(true);
+        pending.resolve("yes");
+        setPending(null);
+      } else if (k === "a") {
+        pending.resolve("always");
         setPending(null);
       } else if (k === "n" || key.escape) {
-        pending.resolve(false);
+        pending.resolve("no");
         setPending(null);
       }
     },
@@ -197,13 +214,20 @@ export function App({ cfg }: { cfg: Config }) {
               "Just type what you want. Examples:",
               '  "lock my laptop"   "set volume to 30"   "take a screenshot"',
               '  "read my latest whatsapp messages"   "tell Mum on whatsapp I\'m on my way"',
-              "Commands: /wa  /wa logout  /tools  /clear  /exit",
-              "Dangerous actions (send, delete, shell, shutdown) ask y/n first.",
+              '  "find the cheapest flight to Abuja on friday"   "remember that my gym is on Allen Ave"',
+              "Commands: /wa  /wa logout  /tools  /plugins  /memory  /clear  /exit",
+              "Dangerous actions ask first: Y once, A always for that tool this session, N deny.",
             ].join("\n"),
           );
           break;
         case "tools":
-          push("info", toolsRef.current.map((t) => `${t.dangerous ? "!" : " "} ${t.name}`).join("\n") + "\n(! = asks for confirmation)");
+          push("info", host.all().map((t) => `${t.dangerous ? "!" : " "} ${t.name}`).join("\n") + "\n(! = asks for confirmation)");
+          break;
+        case "plugins":
+          push("info", host.pluginNames().length ? `Plugins: ${host.pluginNames().join(", ")}` : "No plugins yet. Ask BRUTE to build one, or drop .mjs files in ~/.brute/plugins");
+          break;
+        case "memory":
+          push("info", readMemory() || "No saved notes yet. Tell BRUTE to remember something.");
           break;
         case "clear":
           agent.reset();
@@ -227,7 +251,7 @@ export function App({ cfg }: { cfg: Config }) {
           push("error", `Unknown command /${name}. Try /help.`);
       }
     },
-    [agent, exit, push, wa],
+    [agent, exit, host, push, wa],
   );
 
   const onSubmit = useCallback(
@@ -248,7 +272,7 @@ export function App({ cfg }: { cfg: Config }) {
 
   return (
     <Box flexDirection="column">
-      <Static items={items}>{(item) => <Line key={item.id} item={item} cfg={cfg} />}</Static>
+      <Static items={items}>{(item) => <Line key={item.id} item={item} cfg={cfg} width={Math.max(40, cols - 1)} />}</Static>
 
       {qrArt ? (
         <Box marginBottom={1}>
@@ -265,6 +289,8 @@ export function App({ cfg }: { cfg: Config }) {
           <Box marginTop={1}>
             <Cap label="Y" bg={C.green} edge={C.greenDark} fg={C.paper} />
             <Text color={C.paper}> allow   </Text>
+            <Cap label="A" bg={C.yellow} edge={C.yellowDark} />
+            <Text color={C.paper}> always (this session)   </Text>
             <Cap label="N" bg={C.red} edge={C.redDark} fg={C.paper} />
             <Text color={C.paper}> deny</Text>
           </Box>

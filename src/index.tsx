@@ -2,8 +2,10 @@
 import React from "react";
 import { render } from "ink";
 import { loadConfig } from "./config.js";
-import { C } from "./theme.js";
+import { ToolHost } from "./tools/host.js";
+import { buildTools } from "./tools/index.js";
 import { App } from "./ui/App.js";
+import { WhatsApp } from "./whatsapp.js";
 
 const cfg = loadConfig();
 
@@ -24,8 +26,12 @@ Then copy ${y(".env.example")} to ${y(".env")} and fill in PROVIDER and API_KEY.
   process.exit(1);
 }
 
-void C; // theme is imported so a bad palette fails fast at startup
+const wa = new WhatsApp();
+const host = new ToolHost();
+host.setBuiltin(buildTools(wa, host));
 
-const app = render(<App cfg={cfg} />);
+const app = render(<App cfg={cfg} wa={wa} host={host} />);
 await app.waitUntilExit();
+wa.close();
+await host.shutdown();
 process.exit(0);

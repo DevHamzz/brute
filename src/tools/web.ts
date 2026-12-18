@@ -38,6 +38,34 @@ export const webTools: Tool[] = [
     },
   },
   {
+    name: "http_request",
+    description:
+      "Make any HTTP request (GET/POST/PUT/PATCH/DELETE) to call an API. Provide headers (e.g. Authorization) and a body string (JSON etc). Returns status and response text.",
+    parameters: {
+      type: "object",
+      properties: {
+        url: { type: "string" },
+        method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+        headers: { type: "object", description: "Header name -> value", additionalProperties: { type: "string" } },
+        body: { type: "string", description: "Raw request body" },
+      },
+      required: ["url"],
+    },
+    dangerous: true,
+    describe: (a) => `HTTP ${a?.method ?? "GET"} ${a?.url}${a?.body ? `\nbody: ${String(a.body).slice(0, 200)}` : ""}`,
+    async run(a) {
+      const res = await fetch(str(a, "url"), {
+        method: a?.method ?? "GET",
+        headers: { "User-Agent": UA, ...(a?.headers ?? {}) },
+        body: a?.body && a?.method !== "GET" ? String(a.body) : undefined,
+        signal: AbortSignal.timeout(30_000),
+      });
+      const text = await res.text();
+      const shown = text.length > 6000 ? text.slice(0, 6000) + "\n…[truncated]" : text;
+      return `HTTP ${res.status} ${res.statusText}\n${shown}`;
+    },
+  },
+  {
     name: "web_search",
     description: "Search the web (DuckDuckGo) and return titles, links and snippets.",
     parameters: {
