@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
 import { createRequire } from "node:module";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, extname, join } from "node:path";
 import pino from "pino";
 
 // Baileys is CommonJS; loading it through require avoids ESM default-export quirks.
@@ -24,7 +24,32 @@ export interface WAMessage {
   ts: number;
 }
 
+/** A fresh, real-time message (not history sync). Used by remote control and triggers. */
+export interface InboundMessage {
+  id: string;
+  jid: string;
+  fromMe: boolean;
+  isGroup: boolean;
+  text: string;
+  /** Unix seconds. */
+  ts: number;
+  pushName?: string;
+  chatName: string;
+}
+
 const MAX_STORED = 1000;
+const MAX_FILE_BYTES = 50 * 1024 * 1024;
+
+const IMAGE_EXT: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+const DOC_MIME: Record<string, string> = {
+  ".pdf": "application/pdf",
+  ".txt": "text/plain",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".zip": "application/zip",
+  ".mp4": "video/mp4",
+  ".mp3": "audio/mpeg",
+};
 
 function extractText(message: any): string {
   if (!message) return "";
@@ -45,15 +70,36 @@ function extractText(message: any): string {
   return "";
 }
 
+function toSeconds(v: any): number {
+  if (typeof v === "number") return v;
+  if (v && typeof v.toNumber === "function") return v.toNumber();
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : Math.floor(Date.now() / 1000);
+}
+
+/** "2348012345678:12@s.whatsapp.net" -> "2348012345678@s.whatsapp.net" */
+export const normalizeJid = (jid: string) => jid.replace(/:\d+(?=@)/, "");
+
 export class WhatsApp extends EventEmitter {
   status: WAStatus = "idle";
+  /** Set when another BRUTE process (the background daemon) owns the WhatsApp connection. */
+  managedElsewhere?: number;
   readonly authDir = join(homedir(), ".brute", "wa-auth");
   private sock?: WASocket;
   private names = new Map<string, string>();
   private msgs: WAMessage[] = [];
+  private sentIds = new Set<string>();
 
   hasSession(): boolean {
     return existsSync(join(this.authDir, "creds.json"));
+  }
+
+  /** Why WhatsApp can't be used right now, phrased for the model and the user. */
+  unavailableReason(): string {
+    if (this.managedElsewhere) {
+      return `WhatsApp is handled by the BRUTE background daemon (pid ${this.managedElsewhere}); this window cannot use it. Stop the daemon with "npm run stop" to take over.`;
+    }
+    return `WhatsApp is not connected (status: ${this.status}). Ask the user to run /wa and scan the QR code.`;
   }
 
   private setStatus(s: WAStatus) {
@@ -61,7 +107,15 @@ export class WhatsApp extends EventEmitter {
     this.emit("status", s);
   }
 
+  /** The user's own chat ids ("message yourself"), phone form first. */
+  ownJids(): string[] {
+    const u: any = this.sock?.user;
+    if (!u) return [];
+    return [u.id, u.lid].filter((x): x is string => typeof x === "string" && x.length > 0).map(normalizeJid);
+  }
+
   async connect(): Promise<void> {
+    if (this.managedElsewhere) return;
     if (this.status === "open" || this.status === "connecting" || this.status === "qr") return;
     mkdirSync(this.authDir, { recursive: true });
     this.setStatus("connecting");
@@ -116,10 +170,13 @@ export class WhatsApp extends EventEmitter {
     sock.ev.on("messaging-history.set", ({ contacts, chats, messages }) => {
       contacts?.forEach(learnContact);
       chats?.forEach((c) => c.id && c.name && this.names.set(c.id, c.name));
-      messages?.forEach((m) => this.store(m, false));
+      messages?.forEach((m) => this.store(m, false, false));
     });
     sock.ev.on("messages.upsert", ({ messages, type }) => {
-      for (const m of messages) this.store(m, type === "notify");
+      // "append" can also carry fresh messages typed on the user's phone, so both count as live;
+      // the consumers apply their own freshness checks.
+      const live = type === "notify" || type === "append";
+      for (const m of messages) this.store(m, type === "notify", live);
     });
   }
 
@@ -132,27 +189,36 @@ export class WhatsApp extends EventEmitter {
     }
   }
 
-  private store(m: any, announce: boolean) {
+  private store(m: any, announce: boolean, live: boolean) {
     const jid: string | undefined = m.key?.remoteJid;
     if (!jid || jid === "status@broadcast" || !m.message) return;
+    const id: string = m.key.id ?? `${Date.now()}`;
+    // Echoes of messages BRUTE itself sent were already stored locally.
+    if (this.sentIds.has(id)) return;
     const fromMe = !!m.key.fromMe;
     if (!fromMe && m.pushName && !jid.endsWith("@g.us")) this.names.set(jid, this.names.get(jid) ?? m.pushName);
     const text = extractText(m.message);
     if (!text) return;
     const sender = fromMe ? "me" : m.pushName ?? this.nameOf(m.key.participant ?? jid);
-    const wam: WAMessage = {
-      id: m.key.id ?? `${Date.now()}`,
-      chat: jid,
-      chatName: this.nameOf(jid),
-      fromMe,
-      sender,
-      text,
-      ts: Number(m.messageTimestamp ?? Date.now() / 1000),
-    };
+    const ts = toSeconds(m.messageTimestamp);
+    const wam: WAMessage = { id, chat: jid, chatName: this.nameOf(jid), fromMe, sender, text, ts };
     if (this.msgs.some((x) => x.id === wam.id && x.chat === wam.chat)) return;
     this.msgs.push(wam);
     if (this.msgs.length > MAX_STORED) this.msgs.splice(0, this.msgs.length - MAX_STORED);
     if (announce && !fromMe) this.emit("message", wam);
+    if (live) {
+      const inbound: InboundMessage = {
+        id,
+        jid,
+        fromMe,
+        isGroup: jid.endsWith("@g.us"),
+        text,
+        ts,
+        pushName: m.pushName ?? undefined,
+        chatName: wam.chatName,
+      };
+      this.emit("inbound", inbound);
+    }
   }
 
   nameOf(jid: string): string {
@@ -160,11 +226,7 @@ export class WhatsApp extends EventEmitter {
   }
 
   private requireOpen(): WASocket {
-    if (this.status !== "open" || !this.sock) {
-      throw new Error(
-        `WhatsApp is not connected (status: ${this.status}). Ask the user to run /wa and scan the QR code.`,
-      );
-    }
+    if (this.status !== "open" || !this.sock) throw new Error(this.unavailableReason());
     return this.sock;
   }
 
@@ -209,14 +271,54 @@ export class WhatsApp extends EventEmitter {
     return list.slice(-limit);
   }
 
-  async send(target: string, text: string): Promise<string> {
+  private remember(jid: string, text: string, id: string | undefined) {
+    if (id) {
+      this.sentIds.add(id);
+      if (this.sentIds.size > 500) this.sentIds.delete(this.sentIds.values().next().value as string);
+    }
+    this.msgs.push({
+      id: id ?? `local-${Date.now()}`,
+      chat: jid,
+      chatName: this.nameOf(jid),
+      fromMe: true,
+      sender: "me",
+      text,
+      ts: Math.floor(Date.now() / 1000),
+    });
+    if (this.msgs.length > MAX_STORED) this.msgs.splice(0, this.msgs.length - MAX_STORED);
+  }
+
+  /** Send text to a JID. Returns the message id. */
+  async sendText(jid: string, text: string): Promise<string | undefined> {
     const sock = this.requireOpen();
+    const res = await sock.sendMessage(jid, { text });
+    const id = res?.key?.id ?? undefined;
+    this.remember(jid, text, id);
+    return id;
+  }
+
+  /** Send an image or a document to a JID. */
+  async sendFile(jid: string, path: string, caption?: string): Promise<void> {
+    const sock = this.requireOpen();
+    const size = statSync(path).size;
+    if (size > MAX_FILE_BYTES) throw new Error(`File is ${(size / 1048576).toFixed(1)} MB; the limit here is 50 MB.`);
+    const buffer = readFileSync(path);
+    const ext = extname(path).toLowerCase();
+    const res = IMAGE_EXT[ext]
+      ? await sock.sendMessage(jid, { image: buffer, caption })
+      : await sock.sendMessage(jid, {
+          document: buffer,
+          fileName: basename(path),
+          mimetype: DOC_MIME[ext] ?? "application/octet-stream",
+          caption,
+        });
+    this.remember(jid, caption ? `[file ${basename(path)}] ${caption}` : `[file ${basename(path)}]`, res?.key?.id ?? undefined);
+  }
+
+  /** Used by the whatsapp_send tool: resolves a name or number, sends, returns the contact's display name. */
+  async send(target: string, text: string): Promise<string> {
     const jid = this.resolve(target);
-    await sock.sendMessage(jid, { text });
-    this.store(
-      { key: { remoteJid: jid, fromMe: true, id: `local-${Date.now()}` }, message: { conversation: text }, messageTimestamp: Math.floor(Date.now() / 1000) },
-      false,
-    );
+    await this.sendText(jid, text);
     return this.nameOf(jid);
   }
 

@@ -2,10 +2,41 @@
 import React from "react";
 import { render } from "ink";
 import { loadConfig } from "./config.js";
+import { runDaemon } from "./daemon.js";
+import { Engine, readLock } from "./engine.js";
+import { JobStore } from "./jobs.js";
+import { getSettings } from "./settings.js";
 import { ToolHost } from "./tools/host.js";
-import { buildTools } from "./tools/index.js";
 import { App } from "./ui/App.js";
 import { WhatsApp } from "./whatsapp.js";
+
+const command = process.argv[2];
+
+// Commands that don't need an API key.
+if (command === "stop") {
+  const lock = readLock();
+  if (!lock) {
+    console.log("BRUTE is not running in the background.");
+  } else {
+    try {
+      process.kill(lock.pid);
+      console.log(`Stopped BRUTE (pid ${lock.pid}, ${lock.mode}).`);
+    } catch (e) {
+      console.log(`Could not stop pid ${lock.pid}: ${(e as Error).message}`);
+    }
+  }
+  process.exit(0);
+}
+
+if (command === "status") {
+  const lock = readLock();
+  const s = getSettings();
+  const jobs = new JobStore().list();
+  console.log(lock ? `Running: pid ${lock.pid} (${lock.mode}) since ${lock.started}` : "Not running.");
+  console.log(`Remote control: ${s.remote.enabled ? "ON" : "off"}${s.remote.allow.length ? ` (also allowed: ${s.remote.allow.join(", ")})` : ""}`);
+  console.log(`Jobs: ${jobs.length}`);
+  process.exit(0);
+}
 
 const cfg = loadConfig();
 
@@ -28,10 +59,14 @@ Then copy ${y(".env.example")} to ${y(".env")} and fill in PROVIDER and API_KEY.
 
 const wa = new WhatsApp();
 const host = new ToolHost();
-host.setBuiltin(buildTools(wa, host));
+const engine = new Engine(cfg, wa, host);
 
-const app = render(<App cfg={cfg} wa={wa} host={host} />);
-await app.waitUntilExit();
-wa.close();
-await host.shutdown();
-process.exit(0);
+if (command === "daemon") {
+  await runDaemon(engine, wa, host);
+} else {
+  const app = render(<App cfg={cfg} wa={wa} host={host} engine={engine} />);
+  await app.waitUntilExit();
+  await engine.stop();
+  await host.shutdown();
+  process.exit(0);
+}

@@ -29,3 +29,5 @@ export const ToolCap = () => <Cap label="TOOL" bg={C.green} edge={C.greenDark} f
 export const ErrCap = () => <Cap label="ERR" bg={C.red} edge={C.redDark} fg={C.paper} />;
 export const WaCap = () => <Cap label="WA" bg={C.green} edge={C.greenDark} fg={C.paper} />;
 export const InfoCap = () => <Cap label="INFO" bg={C.paper} edge={C.dim} />;
+export const PhoneCap = () => <Cap label="PHONE" bg={C.paper} edge={C.dim} />;
+export const JobCap = () => <Cap label="JOB" bg={C.red} edge={C.redDark} fg={C.paper} />;

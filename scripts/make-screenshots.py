@@ -81,13 +81,13 @@ def color(value, default):
 
 
 class Term:
-    def __init__(self, env):
+    def __init__(self, env, entry="src/index.tsx"):
         self.screen = pyte.Screen(COLS, ROWS)
         self.stream = pyte.ByteStream(self.screen)
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
         self.proc = subprocess.Popen(
-            [os.path.join(ROOT, "node_modules", ".bin", "tsx"), "src/index.tsx"],
+            [os.path.join(ROOT, "node_modules", ".bin", "tsx"), entry],
             cwd=ROOT, env=env, stdin=slave, stdout=slave, stderr=slave, close_fds=True,
         )
         os.close(slave)
@@ -210,9 +210,21 @@ def main():
         t.wait_for("COMMAND")
         t.type("tell Mum on whatsapp I'm on my way")
         t.press("\r")
-        t.wait_for("allow", timeout=60)
+        t.wait_for("once", timeout=60)
         paint(t.screen, os.path.join(OUT, "confirm.png"), "BRUTE  ~  asks before it acts")
         t.press("n")
+        t.close()
+
+        # 4) Linking WhatsApp: the standard QR code. demo-app.tsx fakes the WhatsApp socket so no phone is needed.
+        globals()["ROWS"] = 52  # the QR code is tall; give it a window it fits in
+        env["LINES"] = "52"
+        t = Term(env, entry="scripts/demo-app.tsx")
+        t.wait_for("COMMAND")
+        t.type("/wa")
+        t.press("\r")
+        t.wait_for("LINK WHATSAPP", timeout=40)
+        t.pump(1.0)
+        paint(t.screen, os.path.join(OUT, "qr.png"), "BRUTE  ~  link WhatsApp")
         t.close()
     finally:
         llm.terminate()

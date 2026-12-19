@@ -1,4 +1,4 @@
-import { fmt, isWin, ps } from "./exec.js";
+import { DPI_AWARE, fmt, isWin, ps } from "./exec.js";
 import { num, str, type Tool } from "./types.js";
 
 /** Escape characters that SendKeys treats as special. */
@@ -112,12 +112,42 @@ export const desktopTools: Tool[] = [
       const y = Math.round(num(a, "y", 0));
       const [down, up] = a?.button === "right" ? [0x08, 0x10] : [0x02, 0x04];
       const clicks = a?.double ? 2 : 1;
-      const script = `${NATIVE}
+      const script = `${DPI_AWARE}${NATIVE}
 [BruteNative]::SetCursorPos(${x}, ${y}) | Out-Null
 Start-Sleep -Milliseconds 80
 1..${clicks} | ForEach-Object { [BruteNative]::mouse_event(${down},0,0,0,[UIntPtr]::Zero); [BruteNative]::mouse_event(${up},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 60 }`;
       const r = await ps(script);
       return r.code === 0 ? `Clicked at (${x}, ${y}).` : fmt(r);
+    },
+  },
+  {
+    name: "desktop_scroll",
+    description:
+      "Scroll the mouse wheel at screen coordinates (x, y). Positive amount scrolls up, negative scrolls down; each unit is one wheel notch (about 3 lines).",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        amount: { type: "number", description: "Wheel notches: 3 = up a little, -5 = down a lot" },
+      },
+      required: ["x", "y", "amount"],
+    },
+    dangerous: true,
+    describe: (a) => `DESKTOP: scroll ${Number(a?.amount) >= 0 ? "up" : "down"} ${Math.abs(Number(a?.amount) || 0)} at (${a?.x}, ${a?.y})`,
+    async run(a) {
+      if (!isWin) return winOnly("desktop_scroll");
+      const x = Math.round(num(a, "x", 0));
+      const y = Math.round(num(a, "y", 0));
+      const notches = Math.max(-50, Math.min(50, Math.round(num(a, "amount", -3))));
+      const delta = notches * 120;
+      const script = `${DPI_AWARE}${NATIVE}
+[BruteNative]::SetCursorPos(${x}, ${y}) | Out-Null
+Start-Sleep -Milliseconds 80
+$d = [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]${delta}), 0)
+[BruteNative]::mouse_event(0x0800, 0, 0, $d, [UIntPtr]::Zero)`;
+      const r = await ps(script);
+      return r.code === 0 ? `Scrolled ${notches > 0 ? "up" : "down"} ${Math.abs(notches)} at (${x}, ${y}).` : fmt(r);
     },
   },
   {
@@ -128,7 +158,8 @@ Start-Sleep -Milliseconds 80
       if (!isWin) return winOnly("screen_info");
       return fmt(
         await ps(
-          "Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $p=[System.Windows.Forms.Cursor]::Position; \"Screen: $($b.Width)x$($b.Height)  Mouse: $($p.X),$($p.Y)\"",
+          `${DPI_AWARE}
+Add-Type -AssemblyName System.Windows.Forms; $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $p=[System.Windows.Forms.Cursor]::Position; "Screen: $($b.Width)x$($b.Height)  Mouse: $($p.X),$($p.Y)"`,
         ),
       );
     },

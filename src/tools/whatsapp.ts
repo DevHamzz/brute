@@ -15,7 +15,7 @@ export function whatsappTools(wa: WhatsApp): Tool[] {
       async run() {
         if (wa.status === "open") return "WhatsApp is connected.";
         if (wa.status === "qr") return "Waiting for the user to scan the QR code shown in the terminal.";
-        return `WhatsApp is not connected (status: ${wa.status}). The user can run /wa to link it.`;
+        return wa.unavailableReason();
       },
     },
     {
@@ -23,6 +23,7 @@ export function whatsappTools(wa: WhatsApp): Tool[] {
       description: "Start linking WhatsApp. If not yet linked, a QR code appears in the terminal for the user to scan.",
       parameters: { type: "object", properties: {} },
       async run() {
+        if (wa.managedElsewhere) return wa.unavailableReason();
         await wa.connect();
         return wa.hasSession()
           ? "Reconnecting with the saved session."
@@ -38,7 +39,7 @@ export function whatsappTools(wa: WhatsApp): Tool[] {
         properties: { limit: { type: "number", description: "Default 15" } },
       },
       async run(a) {
-        if (wa.status !== "open") return `WhatsApp is not connected (status: ${wa.status}).`;
+        if (wa.status !== "open") return wa.unavailableReason();
         const chats = wa.listChats(Math.min(50, Math.floor(num(a, "limit", 15))));
         if (!chats.length) return "No chats seen yet. Messages appear here as they arrive or sync.";
         return chats
@@ -58,7 +59,7 @@ export function whatsappTools(wa: WhatsApp): Tool[] {
         },
       },
       async run(a) {
-        if (wa.status !== "open") return `WhatsApp is not connected (status: ${wa.status}).`;
+        if (wa.status !== "open") return wa.unavailableReason();
         const msgs = wa.readMessages(a?.chat, Math.min(100, Math.floor(num(a, "limit", 15))));
         return msgs.length ? msgs.map(line).join("\n") : "No messages found.";
       },

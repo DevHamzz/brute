@@ -2,6 +2,7 @@ import os from "node:os";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { exec, fmt, isMac, isWin, ps } from "./exec.js";
+import { saveScreenshot } from "../vision.js";
 import { num, str, type Tool } from "./types.js";
 
 const unsupported = (what: string) => `${what} is only implemented for Windows right now (this is ${process.platform}).`;
@@ -132,26 +133,7 @@ export const systemTools: Tool[] = [
     description: "Take a screenshot of the whole screen and save it as a PNG. Returns the file path.",
     parameters: { type: "object", properties: {} },
     async run() {
-      const dir = join(os.homedir(), "Pictures", "brute");
-      mkdirSync(dir, { recursive: true });
-      const out = join(dir, `shot-${new Date().toISOString().replace(/[:.]/g, "-")}.png`);
-      if (isWin) {
-        const script = `
-Add-Type -AssemblyName System.Windows.Forms,System.Drawing
-$b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-$bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-$bmp.Save($env:BRUTE_OUT, [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $bmp.Dispose()`;
-        const r = await ps(script, { BRUTE_OUT: out });
-        return r.code === 0 ? `Saved screenshot to ${out}` : fmt(r);
-      }
-      if (isMac) {
-        const r = await exec("screencapture", ["-x", out]);
-        return r.code === 0 ? `Saved screenshot to ${out}` : fmt(r);
-      }
-      return unsupported("take_screenshot");
+      return `Saved screenshot to ${await saveScreenshot()}`;
     },
   },
   {

@@ -44,6 +44,18 @@ export function ps(script: string, env?: Record<string, string>, timeout?: numbe
   );
 }
 
+/**
+ * Prepend to any PowerShell script that reads or uses screen coordinates. Without it, a process on a scaled display
+ * (125%, 150%...) sees virtualised, shrunken coordinates, so screenshots and clicks disagree about where things are.
+ */
+export const DPI_AWARE = `
+Add-Type -TypeDefinition @"
+using System.Runtime.InteropServices;
+public class BruteDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }
+"@
+[BruteDpi]::SetProcessDPIAware() | Out-Null
+`;
+
 export function fmt(r: ExecResult): string {
   const parts = [
     r.stdout.trim(),
