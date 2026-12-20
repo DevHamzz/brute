@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, Static, Text, useApp, useInput, useStdout } from "ink";
-import TextInput from "ink-text-input";
+import { PasteInput } from "./PasteInput.js";
 import type { Agent, AgentEvent, ConfirmRequest, Decision } from "../agent.js";
 import { formatAudit, tailAudit } from "../audit.js";
 import type { Config } from "../config.js";
@@ -560,8 +560,12 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
     (text: string) => {
       const t = text.trim();
       setValue("");
-      if (!t || busy) return;
-      if (t.startsWith("/")) return runCommand(t);
+      if (!t) return;
+      if (t.startsWith("/")) return runCommand(t); // /stop, /usage etc. work while BRUTE is busy
+      if (busy) {
+        push("info", "Still working on the last request. Type /stop to cancel it, then ask again.");
+        return setValue(text); // keep what you typed or pasted
+      }
       // A file or folder dragged into the window pastes its path: let BRUTE read it.
       const dropped = parseDropped(t);
       if (dropped) {
@@ -629,22 +633,25 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
             <Text color={C.paper}> deny</Text>
           </Box>
         </BrutalBox>
-      ) : busy ? (
-        <Box>
-          <Text color={C.yellow} bold>
-            {SPIN[tick % SPIN.length]}{" "}
-          </Text>
-          <Text color={C.dim}>working…  (/stop to cancel)</Text>
-        </Box>
       ) : (
-        <BrutalBox title="COMMAND" color={C.yellow} shadow={C.red} width={boxWidth}>
-          <Box>
-            <Text color={C.yellow} bold>
-              ❯{" "}
-            </Text>
-            <TextInput value={value} onChange={setValue} onSubmit={onSubmit} placeholder="tell BRUTE what to do…  (/help)" />
-          </Box>
-        </BrutalBox>
+        <>
+          {busy ? (
+            <Box>
+              <Text color={C.yellow} bold>
+                {SPIN[tick % SPIN.length]}{" "}
+              </Text>
+              <Text color={C.dim}>working…  (type /stop to cancel)</Text>
+            </Box>
+          ) : null}
+          <BrutalBox title={busy ? "COMMAND (busy)" : "COMMAND"} color={C.yellow} shadow={C.red} width={boxWidth}>
+            <Box>
+              <Text color={C.yellow} bold>
+                ❯{" "}
+              </Text>
+              <PasteInput value={value} onChange={setValue} onSubmit={onSubmit} placeholder="tell BRUTE what to do…  (/help)" />
+            </Box>
+          </BrutalBox>
+        </>
       )}
 
       <Box marginTop={1}>
