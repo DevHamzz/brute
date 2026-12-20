@@ -123,6 +123,7 @@ const HELP = [
   "  /do [WHAT TO DO]            act on whatever is in your clipboard (default: summarise)",
   "  (drag a file or folder into the window to have BRUTE read it)",
   "  /usage                      tokens used today, 7-day chart, free-limit warning",
+  "  /doctor                     test keys, providers, WhatsApp, Telegram, voice, clipboard",
   "  /providers                  which AI providers are in use and how fast each is",
   "  /theme [name]               brute | skeuo | paper | mono",
   "  /speak on|off               read replies aloud on this computer",
@@ -504,6 +505,13 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
         case "usage":
           setBudget(budgetStatus(cfg));
           push("info", usageReport(cfg));
+          break;
+        case "doctor":
+          push("info", "Checking your setup…");
+          void engine
+            .doctor()
+            .then((r) => push("info", r))
+            .catch((e) => push("error", `Doctor failed: ${(e as Error).message}`));
           break;
         case "providers": {
           const h = agent.providerHealth();

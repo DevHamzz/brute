@@ -98,6 +98,8 @@ export interface RemoteDeps {
   log: (e: ActivityEvent) => void;
   /** Extra summary lines for /status. */
   statusLines?: () => string[];
+  /** Runs the self-check and returns a printable report. */
+  doctor?: () => Promise<string>;
   /** Speech-to-text for voice notes. Without it, voice notes get a "can't transcribe" reply. */
   transcribe?: (audio: Buffer, mime: string) => Promise<string>;
   /** For /usage: the daily token budget. */
@@ -123,6 +125,7 @@ const HELP = [
   "/jobs - list schedules and triggers",
   "/audit [n] - recent actions",
   "/usage - tokens used today",
+  "/doctor - check that everything is working",
   "/undo - put back the last file change",
   "/stop - cancel what I'm doing",
   "/clear - forget this conversation",
@@ -368,6 +371,11 @@ export class RemoteController {
           const r = await call("system_info");
           const extra = this.d.statusLines?.() ?? [];
           return void (await this.say(jid, [r.output, ...extra].join("\n")));
+        }
+        case "doctor": {
+          if (!this.d.doctor) return void (await this.say(jid, "Doctor isn't available here."));
+          await this.say(jid, "Checking…");
+          return void (await this.say(jid, await this.d.doctor()));
         }
         case "jobs": {
           const r = await call("list_jobs");

@@ -1,3 +1,4 @@
+import { formatDoctor, runDoctor } from "./doctor.js";
 import { EventEmitter } from "node:events";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { Agent, type AgentEvent, type ConfirmRequest, type Decision } from "./agent.js";
@@ -124,6 +125,7 @@ export class Engine extends EventEmitter {
       makeAgent: (hooks) => this.createAgent("whatsapp", hooks),
       log: (e) => this.activity(e),
       statusLines: () => this.statusLines(),
+      doctor: () => this.doctor(),
       transcribe: stt,
       cfgBudget: cfg,
     });
@@ -135,6 +137,7 @@ export class Engine extends EventEmitter {
         makeAgent: (hooks) => this.createAgent("whatsapp", hooks), // same "phone" channel rules
         log: (e) => this.activity(e),
         statusLines: () => this.statusLines(),
+        doctor: () => this.doctor(),
         transcribe: stt,
         cfgBudget: cfg,
       });
@@ -163,6 +166,16 @@ export class Engine extends EventEmitter {
     if (m.servers.length) info.push(`MCP: ${m.tools.length} tool(s) from ${m.servers.join(", ")}`);
     errors.push(...m.errors.map((e) => `MCP ${e}`));
     return { info, errors };
+  }
+
+  /** Self-check report. Contains no secrets (never prints a key), so it is safe to send to the phone. */
+  async doctor(): Promise<string> {
+    const checks = await runDoctor(this.cfg, {
+      wa: { status: this.wa.status, hasSession: this.wa.hasSession() },
+      telegram: this.telegram ? { paired: this.telegram.paired, ready: this.telegram.ready } : undefined,
+      remoteOn: getSettings().remote.enabled,
+    });
+    return formatDoctor(checks);
   }
 
   statusLines(): string[] {
