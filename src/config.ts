@@ -44,6 +44,14 @@ const PRESETS: Record<string, Preset> = {
     fallbackModel: "gemini-3.6-flash",
     stt: { kind: "gemini", model: "gemini-3.8-flash" },
   },
+  // Names and URL from DeepSeek's own docs (api-docs.deepseek.com). Paid, but very cheap; no free tier.
+  deepseek: {
+    label: "DeepSeek",
+    baseURL: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    vision: { mode: "off" },
+    fallbackModel: "deepseek-v4-pro",
+  },
   openrouter: {
     label: "OpenRouter",
     baseURL: "https://openrouter.ai/api/v1",
@@ -97,7 +105,7 @@ const offValue = (v: string | undefined) => (v ?? "").trim().toLowerCase() === "
 function loadBackups(primary: string): Backup[] {
   const raw = (process.env.BACKUP_PROVIDERS ?? "").trim().toLowerCase();
   if (raw === "off" || raw === "none") return [];
-  const ids = raw ? raw.split(/[\s,]+/).filter(Boolean) : ["groq", "gemini", "openrouter"];
+  const ids = raw ? raw.split(/[\s,]+/).filter(Boolean) : ["groq", "gemini", "deepseek", "openrouter"];
   const out: Backup[] = [];
   for (const id of ids) {
     const preset = PRESETS[id];

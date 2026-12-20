@@ -82,6 +82,8 @@ export interface AgentHooks {
   sendFile?: ToolContext["sendFile"];
   allowTools?: string[];
   jobName?: string;
+  /** Stream the answer word by word (terminal only). */
+  stream?: boolean;
 }
 
 export function buildJobPrompt(job: Job, incoming?: Incoming): string {

@@ -159,6 +159,20 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
   const [tgState, setTgState] = useState<string>("");
   const speakRef = useRef(getSettings().speak);
   const lastReply = useRef("");
+  // Text of the answer while it is still being written. Updates are batched so fast streams don't make the screen flicker.
+  const [live, setLive] = useState("");
+  const liveBuf = useRef("");
+  const liveTimer = useRef<ReturnType<typeof setTimeout>>();
+  const flushLive = () => {
+    liveTimer.current = undefined;
+    setLive(liveBuf.current);
+  };
+  const clearLive = () => {
+    liveBuf.current = "";
+    if (liveTimer.current) clearTimeout(liveTimer.current);
+    liveTimer.current = undefined;
+    setLive("");
+  };
 
   const push = useCallback((kind: Kind, text: string, ok?: boolean) => {
     setItems((prev) => [...prev, { id: idRef.current++, kind, text, ok }]);
@@ -168,15 +182,21 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
   const agentRef = useRef<Agent>();
   if (!agentRef.current) {
     agentRef.current = engine.createAgent("terminal", {
+      stream: true,
       confirm: (req) => new Promise<Decision>((resolve) => setPending({ req, resolve })),
       emit: (e: AgentEvent) => {
-        if (e.type === "assistant") {
+        if (e.type === "stream") {
+          if (e.reset) return clearLive();
+          liveBuf.current += e.text;
+          if (!liveTimer.current) liveTimer.current = setTimeout(flushLive, 80);
+        } else if (e.type === "assistant") {
+          clearLive();
           lastReply.current = e.text;
           push("assistant", e.text);
         } else if (e.type === "model") setModel(e.routed ? `${e.model} (fast)` : e.model);
-        else if (e.type === "tool_call") push("tool", `${e.name} ${compactArgs(e.args)}`);
+        else if (e.type === "tool_call") (clearLive(), push("tool", `${e.name} ${compactArgs(e.args)}`));
         else if (e.type === "tool_result") push("result", clip(e.output, 500), e.ok);
-        else if (e.type === "error") push("error", e.text);
+        else if (e.type === "error") (clearLive(), push("error", e.text));
         else if (e.type === "info") push("info", e.text);
       },
     });
@@ -341,7 +361,7 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
           if (speakRef.current && lastReply.current) void speak(speakable(lastReply.current)).catch(() => {});
         })
         .catch((e) => push("error", (e as Error).message))
-        .finally(() => setBusy(false));
+        .finally(() => (clearLive(), setBusy(false)));
     },
     [agent, busy, cfg, engine, push],
   );
@@ -655,6 +675,15 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
         </BrutalBox>
       ) : (
         <>
+          {busy && live ? (
+            <Box marginBottom={1}>
+              <Text color={C.paper} wrap="wrap">
+                {"◂ "}
+                {live.split("\n").slice(-12).join("\n").slice(-1500)}
+                <Text color={C.yellow}>▌</Text>
+              </Text>
+            </Box>
+          ) : null}
           {busy ? (
             <Box>
               <Text color={C.yellow} bold>

@@ -56,10 +56,10 @@ $writeEnv = $true
 if (Test-Path $EnvFile) { $writeEnv = Ask "$EnvFile already exists. Replace it?" "n" }
 if ($writeEnv) {
   Write-Host ""
-  Write-Host "  Pick a FREE provider:  1) Groq   2) Gemini   3) OpenRouter"
+  Write-Host "  Pick a FREE provider:  1) Groq   2) Gemini   3) OpenRouter   4) DeepSeek (paid, cheap)"
   $choice = Read-Host "  Number [1]"
-  $provider = switch ($choice) { "2" { "gemini" } "3" { "openrouter" } default { "groq" } }
-  $urls = @{ groq = "https://console.groq.com/keys"; gemini = "https://aistudio.google.com/apikey"; openrouter = "https://openrouter.ai/keys" }
+  $provider = switch ($choice) { "2" { "gemini" } "3" { "openrouter" } "4" { "deepseek" } default { "groq" } }
+  $urls = @{ groq = "https://console.groq.com/keys"; gemini = "https://aistudio.google.com/apikey"; openrouter = "https://openrouter.ai/keys"; deepseek = "https://platform.deepseek.com/api_keys" }
   Write-Host "  Get a free key at $($urls[$provider])"
   $secure = Read-Host "  Paste your API key (hidden)" -AsSecureString
   $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)

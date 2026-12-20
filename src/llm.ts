@@ -19,6 +19,10 @@ export interface ChatContext {
   signal?: AbortSignal;
   /** Called with human-readable progress ("Gemini is overloaded, retrying in 3s…"). */
   notice?: (text: string) => void;
+  /** If set, the answer is streamed and this gets each piece of text as it arrives. */
+  onToken?: (delta: string) => void;
+  /** A streamed attempt is starting over (retry or another provider): forget the text shown so far. */
+  onReset?: () => void;
   /** Override the model for this call (the router uses this). Fallback still applies. */
   model?: string;
 }
@@ -70,6 +74,8 @@ interface Endpoint {
   brokenUntil: number;
   /** Moving average of response time in ms (0 = not measured yet). */
   ewma: number;
+  /** This provider refused streaming, so use plain requests for it from now on. */
+  noStream?: boolean;
 }
 
 const COOLDOWN_MS = 120_000;
@@ -131,10 +137,13 @@ export class Llm {
     let lastErr: unknown;
     for (let i = 0; i < tries; i++) {
       try {
-        const res = await ep.client.chat.completions.create(
-          { model, messages: p.messages, ...(p.tools?.length ? { tools: p.tools, tool_choice: "auto" as const } : {}) },
-          { signal: ctx.signal, timeout },
-        );
+        const res =
+          ctx.onToken && process.env.BRUTE_STREAM !== "off" && !ep.noStream
+            ? await this.streamOnce(ep, model, p, ctx, timeout)
+            : await ep.client.chat.completions.create(
+                { model, messages: p.messages, ...(p.tools?.length ? { tools: p.tools, tool_choice: "auto" as const } : {}) },
+                { signal: ctx.signal, timeout },
+              );
         const u = res.usage;
         if (u) recordUsage(model, u.prompt_tokens ?? 0, u.completion_tokens ?? 0);
         else {
@@ -154,6 +163,104 @@ export class Llm {
       }
     }
     throw lastErr;
+  }
+
+  /**
+   * Stream one answer and rebuild it into the same shape a normal response has (text plus tool calls).
+   * If nothing arrives for STREAM_IDLE_MS the request is cut so a stalled stream counts as "not responding".
+   */
+  private async streamOnce(ep: Endpoint, model: string, p: ChatParams, ctx: ChatContext, timeout: number) {
+    const idleMs = Number(process.env.BRUTE_STREAM_IDLE_MS) || 30_000;
+    const ctl = new AbortController();
+    const onAbort = () => ctl.abort();
+    ctx.signal?.addEventListener("abort", onAbort, { once: true });
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    let stalled = false;
+    const arm = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => ((stalled = true), ctl.abort()), idleMs);
+    };
+    ctx.onReset?.();
+    let content = "";
+    const calls: { id: string; name: string; args: string }[] = [];
+    let usage: OpenAI.CompletionUsage | undefined;
+    let sawChunk = false;
+    try {
+      arm();
+      let stream;
+      try {
+        stream = await ep.client.chat.completions.create(
+          {
+            model,
+            messages: p.messages,
+            stream: true,
+            stream_options: { include_usage: true },
+            ...(p.tools?.length ? { tools: p.tools, tool_choice: "auto" as const } : {}),
+          },
+          { signal: ctl.signal, timeout },
+        );
+      } catch (e) {
+        // Some providers reject streaming options. Remember that and use a plain request instead.
+        if (statusOf(e) === 400 || statusOf(e) === 422) {
+          ep.noStream = true;
+          return await ep.client.chat.completions.create(
+            { model, messages: p.messages, ...(p.tools?.length ? { tools: p.tools, tool_choice: "auto" as const } : {}) },
+            { signal: ctx.signal, timeout },
+          );
+        }
+        throw e;
+      }
+      for await (const chunk of stream) {
+        sawChunk = true;
+        arm();
+        if (chunk.usage) usage = chunk.usage;
+        const d = chunk.choices?.[0]?.delta;
+        if (!d) continue;
+        if (d.content) {
+          content += d.content;
+          ctx.onToken?.(d.content);
+        }
+        for (const tc of d.tool_calls ?? []) {
+          const i = tc.index ?? 0;
+          calls[i] ??= { id: "", name: "", args: "" };
+          if (tc.id) calls[i].id = tc.id;
+          if (tc.function?.name) calls[i].name += tc.function.name;
+          if (tc.function?.arguments) calls[i].args += tc.function.arguments;
+        }
+      }
+      // The SDK ends the loop quietly when the request is aborted, so a stall has to be turned into an error here.
+      if (stalled && !ctx.signal?.aborted) throw new Error("stalled");
+      if (ctx.signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      if (!sawChunk) {
+        // Nothing streamed (a proxy that answers in one piece, say): ask again the ordinary way and remember.
+        ep.noStream = true;
+        clearTimeout(idle);
+        return await ep.client.chat.completions.create(
+          { model, messages: p.messages, ...(p.tools?.length ? { tools: p.tools, tool_choice: "auto" as const } : {}) },
+          { signal: ctx.signal, timeout },
+        );
+      }
+    } catch (e) {
+      if (stalled && !ctx.signal?.aborted) throw Object.assign(new Error(`no data for ${Math.round(idleMs / 1000)}s`), { name: "StreamStalled" });
+      throw e;
+    } finally {
+      clearTimeout(idle);
+      ctx.signal?.removeEventListener("abort", onAbort);
+    }
+    const real = calls.filter((c) => c && c.name);
+    return {
+      usage,
+      choices: [
+        {
+          message: {
+            role: "assistant" as const,
+            content: content || null,
+            refusal: null,
+            ...(real.length ? { tool_calls: real.map((c, i) => ({ id: c.id || `call_${i}`, type: "function" as const, function: { name: c.name, arguments: c.args || "{}" } })) } : {}),
+          },
+        },
+      ],
+    } as any;
   }
 
   /** One provider: retries, then (main provider only) the fallback model. */

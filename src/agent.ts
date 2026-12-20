@@ -32,6 +32,8 @@ export type AgentEvent =
   | { type: "tool_result"; name: string; output: string; ok: boolean }
   | { type: "info"; text: string }
   | { type: "model"; model: string; routed: boolean }
+  /** Live text while the model is still answering (terminal only). reset = a new attempt starts, drop what was shown. */
+  | { type: "stream"; text: string; reset?: boolean }
   | { type: "error"; text: string };
 
 export interface AgentOptions {
@@ -43,6 +45,8 @@ export interface AgentOptions {
   sendFile?: ToolContext["sendFile"];
   /** Tool names/globs pre-approved for unattended jobs (still subject to deny rules). */
   allowTools?: string[];
+  /** Show the answer word by word as it is written. Terminal only. */
+  stream?: boolean;
   jobName?: string;
   /** Inject a model client (tests). */
   llm?: Llm;
@@ -341,12 +345,15 @@ export class Agent {
       let msg: OpenAI.Chat.ChatCompletionMessage | undefined;
       try {
         const notice = (t: string) => this.o.emit({ type: "info", text: t });
+        const onToken = this.o.stream ? (d: string) => this.o.emit({ type: "stream", text: d }) : undefined;
+        if (onToken) this.o.emit({ type: "stream", text: "", reset: true });
         const route = routeModel({ strong: this.o.cfg.model, fast: this.o.cfg.fastModel, firstStepText: step === 0 ? userText : undefined, escalated });
-        let call = await this.llm.chat({ messages: this.messages, tools: toolDefs }, { signal, notice, model: route.model });
+        let call = await this.llm.chat({ messages: this.messages, tools: toolDefs }, { signal, notice, model: route.model, onToken, onReset: onToken ? () => this.o.emit({ type: "stream", text: "", reset: true }) : undefined });
         if (route.routed && call.model === route.model && call.message?.tool_calls?.length) {
           // The small model wanted a tool, so this was not a simple chat after all: redo the step properly.
           escalated = true;
-          call = await this.llm.chat({ messages: this.messages, tools: toolDefs }, { signal, notice, model: this.o.cfg.model });
+          if (onToken) this.o.emit({ type: "stream", text: "", reset: true });
+          call = await this.llm.chat({ messages: this.messages, tools: toolDefs }, { signal, notice, model: this.o.cfg.model, onToken, onReset: onToken ? () => this.o.emit({ type: "stream", text: "", reset: true }) : undefined });
           this.o.emit({ type: "model", model: call.provider ? `${call.provider} · ${call.model}` : call.model, routed: false });
         } else this.o.emit({ type: "model", model: call.provider ? `${call.provider} · ${call.model}` : call.model, routed: route.routed && call.model === route.model });
         msg = call.message;

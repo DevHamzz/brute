@@ -98,3 +98,103 @@ test("strategy=fastest prefers the provider that has been answering quicker", as
   assert.equal((await llm.chat(P)).message?.content, "B");
   await Promise.all([a.close(), b.close()]);
 });
+
+// ---- streaming ----
+import { createServer } from "node:http";
+
+async function sseServer(handler: (body: any, res: any, n: number) => void) {
+  let n = 0;
+  const srv = createServer((req, res) => {
+    let b = "";
+    req.on("data", (c) => (b += c));
+    req.on("end", () => handler(JSON.parse(b || "{}"), res, n++));
+  });
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  const port = (srv.address() as any).port;
+  return { baseURL: `http://127.0.0.1:${port}/v1`, close: () => new Promise<void>((r) => (srv.closeAllConnections?.(), srv.close(() => r()))) };
+}
+const sse = (res: any, chunks: any[]) => {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+  res.end("data: [DONE]\n\n");
+};
+const delta = (d: any, extra: any = {}) => ({ id: "x", object: "chat.completion.chunk", created: 1, model: "m", choices: [{ index: 0, delta: d }], ...extra });
+
+test("streaming: text arrives in pieces and is rebuilt into the full message", async () => {
+  const s = await sseServer((body, res) => {
+    assert.equal(body.stream, true);
+    sse(res, [delta({ content: "Hel" }), delta({ content: "lo " }), delta({ content: "there" }), { ...delta({}), usage: { prompt_tokens: 10, completion_tokens: 3 } }]);
+  });
+  const got: string[] = [];
+  const r = await new Llm(cfgFor(s.baseURL)).chat(P, { onToken: (d) => got.push(d) });
+  assert.deepEqual(got, ["Hel", "lo ", "there"]);
+  assert.equal(r.message?.content, "Hello there");
+  await s.close();
+});
+
+test("streaming: tool calls split across chunks are reassembled", async () => {
+  const s = await sseServer((_b, res) =>
+    sse(res, [
+      delta({ tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "read_", arguments: '{"pa' } }] }),
+      delta({ tool_calls: [{ index: 0, function: { name: "file", arguments: 'th":"a.txt"}' } }] }),
+      delta({ tool_calls: [{ index: 1, id: "c2", type: "function", function: { name: "list_dir", arguments: "" } }] }),
+    ]),
+  );
+  const r = await new Llm(cfgFor(s.baseURL)).chat(P, { onToken: () => {} });
+  const tc = r.message?.tool_calls as any[];
+  assert.equal(tc.length, 2);
+  assert.deepEqual([tc[0].id, tc[0].function.name, tc[0].function.arguments], ["c1", "read_file", '{"path":"a.txt"}']);
+  assert.deepEqual([tc[1].function.name, tc[1].function.arguments], ["list_dir", "{}"]);
+  await s.close();
+});
+
+test("streaming: a provider that rejects streaming is used without it from then on", async () => {
+  const seen: boolean[] = [];
+  const s = await sseServer((body, res) => {
+    seen.push(!!body.stream);
+    if (body.stream) {
+      res.writeHead(400, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ error: { message: "stream_options not supported" } }));
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "x", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "plain" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  });
+  const llm = new Llm(cfgFor(s.baseURL));
+  assert.equal((await llm.chat(P, { onToken: () => {} })).message?.content, "plain");
+  await llm.chat(P, { onToken: () => {} });
+  assert.deepEqual(seen, [true, false, false]); // tried once, then remembered
+  await s.close();
+});
+
+test("streaming: a stream that stalls is cut and the next provider answers", async () => {
+  process.env.BRUTE_STREAM_IDLE_MS = "150";
+  try {
+    const stall = await sseServer((_b, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(`data: ${JSON.stringify(delta({ content: "partial" }))}\n\n`); // then silence
+    });
+    const ok = await sseServer((_b, res) => sse(res, [delta({ content: "recovered" })]));
+    try {
+      let resets = 0;
+      const t0 = Date.now();
+      const r = await new Llm(cfgFor(stall.baseURL, { backups: [backup(ok.baseURL)] })).chat(P, { onToken: () => {}, onReset: () => resets++ });
+      assert.equal(r.message?.content, "recovered");
+      assert.ok(resets >= 2, "screen was told to drop the partial text before the next provider started");
+      assert.ok(Date.now() - t0 < 3000);
+    } finally {
+      await Promise.all([stall.close(), ok.close()]);
+    }
+  } finally {
+    delete process.env.BRUTE_STREAM_IDLE_MS;
+  }
+});
+
+test("streaming: a server that ignores stream:true and replies in one piece still works", async () => {
+  const s = await sseServer((_b, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ id: "x", object: "chat.completion", created: 1, model: "m", choices: [{ index: 0, message: { role: "assistant", content: "one piece" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 2 } }));
+  });
+  const r = await new Llm(cfgFor(s.baseURL)).chat(P, { onToken: () => {} });
+  assert.equal(r.message?.content, "one piece");
+  await s.close();
+});
