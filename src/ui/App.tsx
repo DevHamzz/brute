@@ -515,6 +515,7 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
             ].join("\n"),
           );
           break;
+        }
         case "theme": {
           const n = rest[0]?.toLowerCase();
           if (!n) {
