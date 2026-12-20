@@ -71,6 +71,18 @@ Use Windows Terminal or PowerShell for the best rendering. Free models vary in h
 - **Voice notes.** Send a voice note to BRUTE on WhatsApp or Telegram; it is transcribed (`STT=whisper` on Groq, or Gemini audio), echoed back as `Heard: "…"`, and handled as text marked as possibly misheard. **A voice note can never approve a dangerous action**, so it asks you to type YES or NO, and spoken "/lock" is plain text, not a command. `/speak on` reads replies aloud on the computer; replies are not sent back as voice notes.
 - **Telegram.** A second, steadier remote. In Telegram message @BotFather, `/newbot`, put the token in `.env` as `TELEGRAM_BOT_TOKEN`, restart, then run `/telegram pair` in BRUTE and send `/pair CODE` to your bot (6 digits, 10 minutes, 5 tries). Only that one private chat is obeyed; strangers get no reply. It uses the same switch (`/remote on`), the same approvals and the same rules as WhatsApp. `/telegram unpair` cuts it off at once.
 
+## Doctor, streaming, research, projects, voice, dashboard
+
+- **`/doctor`** (also `/doctor` from your phone) checks everything in one go: each provider's key and models, settings files, WhatsApp, Telegram, voice-to-text, clipboard and speech. It catches the usual mistakes (a key that doesn't match its provider, a setting repeated in `.env` where only the last one counts, two `.env` files disagreeing) and says how to fix them. It never prints a key.
+- **Streaming.** Answers appear as they are written instead of after a wait. A stream that goes quiet for 30 seconds counts as "not responding" and BRUTE switches provider. `BRUTE_STREAM=off` turns it off.
+- **DeepSeek** is a supported provider (`PROVIDER=deepseek`, or `DEEPSEEK_API_KEY` as a backup). It's paid but very cheap; there is no free tier.
+- **Research.** The `research` tool searches, opens several sites at once and hands BRUTE excerpts with their addresses, so answers can cite sources. `fetch_url` now reads pages the way a person would (headings, lists, PDFs) and pages through long ones. Web text is marked as data, never instructions, and BRUTE refuses to open `localhost`, your home network and cloud-metadata addresses from a web request, even through redirects (`BRUTE_ALLOW_LOCAL=1` lifts that).
+- **Project mode.** Put a `BRUTE.md` in a project folder (`/project init` makes a template) with the stack, commands and rules. BRUTE only reads it after you run `/project trust`, because a file from a repo you just cloned could try to give it orders. If the file changes, it has to be trusted again.
+- **Voice replies.** `/voice on` on the phone: when you send a voice note, BRUTE answers with the text and a voice note. It uses the computer's own voice (Windows speech, `espeak-ng` on Linux). With **ffmpeg** installed it is a real voice note; without it, a WAV file you tap to play.
+- **Dashboard.** `/dashboard` opens a read-only status page (jobs, tokens, providers, recent actions) on this computer. `/dashboard lan` lets your phone open it on the same Wi-Fi. It has a secret link shown only in your terminal, can't change anything, and shows no job prompts or tool output. It's plain HTTP, so only use LAN mode on a network you trust.
+
+![Dashboard](docs/images/dashboard.png)
+
 ## Themes
 
 `/theme` lists them, `/theme skeuo` switches and remembers. `brute` is the default (deep red, yellow, black, blue, dark green, hard offset shadows). `skeuo` adds bevelled panels, shaded shadows, LED dots and pill keycaps. `paper` is for light terminals, `mono` is high contrast.
@@ -221,8 +233,8 @@ Plugins can use Node built-ins, `fetch`, `child_process`, and anything installed
 `/help` `/tools` `/plugins` `/memory` `/clear` `/stop`
 `/wa` `/wa logout` `/qr` · `/remote [on|off|allow N|disallow N]` · `/jobs [rm|run NAME]`
 `/permissions` `/allow|/deny|/ask TOOL [REGEX]` `/unrule TOOL` `/audit [N]` · `/exit`
-`/plan TASK` `/undo [list]` `/history WORDS|clear` `/do [WHAT]` `/usage` `/providers` `/theme [NAME]` `/speak on|off` `/telegram [pair|unpair]`
-On the phone: `/usage` and `/undo` also work.
+`/plan TASK` `/undo [list]` `/history WORDS|clear` `/do [WHAT]` `/usage` `/providers` `/doctor` `/project [init|trust|untrust]` `/dashboard [on|lan|off]` `/theme [NAME]` `/speak on|off` `/telegram [pair|unpair]`
+On the phone: `/usage`, `/undo`, `/doctor` and `/voice on|off` also work.
 
 ## Adding a built-in tool
 
@@ -252,6 +264,7 @@ src/vision.ts        screenshot, grid overlay, vision model
 src/qr.ts            standard QR rendering + PNG fallback
 src/llm.ts           retries, backup model   src/router.ts  fast/strong routing   src/usage.ts  token accounting
 src/undo.ts  src/history.ts  src/dropped.ts  src/clipboard.ts  src/speak.ts  src/stt.ts
+src/doctor.ts  src/webread.ts  src/project.ts  src/tts.ts  src/dashboard.ts
 src/telegram.ts      Telegram transport (Bot API, no dependency)
 src/theme.ts         palettes (brute, skeuo, paper, mono)
 src/whatsapp.ts      Baileys client
@@ -264,9 +277,9 @@ scripts/             demo model, demo app, screenshot generator
 
 ## Tests and what is verified
 
-`npm test` runs 158 tests: retries and fallback against a mock server that returns real 503/429s, plan mode, undo, history, PDF/Word reading, voice flow, Telegram pairing and lockout, drop/clipboard parsing, themes, permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
+`npm test` runs 194 tests: retries and fallback against a mock server that returns real 503/429s, plan mode, undo, history, PDF/Word reading, voice flow, Telegram pairing and lockout, drop/clipboard parsing, themes, permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
 
-Honest limits: this was built and tested on Linux. **Not yet verified on a real Windows machine or a real phone:** `install.ps1`/`uninstall.ps1` (no PowerShell where this was built), Windows speech (`/speak`), a live Telegram bot, live voice-note download over WhatsApp, live speech-to-text, the default fallback/fast/STT model names (providers rename models; override them in `.env` if one 404s), lock/volume/screenshot/desktop click and scroll, the DPI handling, the real WhatsApp self-chat round trip (Baileys can address your own chat by phone or LID; both are handled but untested live), and the daemon's shutdown on Windows (a stale lock is cleaned up by PID check). If something misbehaves there, open an issue with the audit log lines.
+Honest limits: this was built and tested on Linux. **Not yet verified on a real Windows machine or a real phone:** `install.ps1`/`uninstall.ps1` (no PowerShell where this was built), Windows speech (`/speak`), a live Telegram bot, live voice-note download over WhatsApp, live speech-to-text, the dashboard from a real phone, real voice-note playback (needs ffmpeg and a Windows/Linux speech engine), word-by-word streaming against a real provider (tested only with a fake streaming server), the default fallback/fast/STT model names (providers rename models; override them in `.env` if one 404s), lock/volume/screenshot/desktop click and scroll, the DPI handling, the real WhatsApp self-chat round trip (Baileys can address your own chat by phone or LID; both are handled but untested live), and the daemon's shutdown on Windows (a stale lock is cleaned up by PID check). If something misbehaves there, open an issue with the audit log lines.
 
 ## Regenerating the screenshots
 

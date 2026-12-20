@@ -23,6 +23,7 @@ export interface WAPort extends EventEmitter {
   ownJids(): string[];
   sendText(jid: string, text: string): Promise<string | undefined>;
   sendFile(jid: string, path: string, caption?: string): Promise<void>;
+  sendVoice?(jid: string, path: string, mime: string, ptt: boolean): Promise<void>;
 }
 
 /** A command arriving from any chat app, after the transport has decided who sent it. */
@@ -53,6 +54,8 @@ export interface Transport {
   subscribe(handler: (raw: any) => void): () => void;
   sendText(chat: string, text: string): Promise<void>;
   sendFile(chat: string, path: string, caption?: string): Promise<void>;
+  /** Send an audio file as a voice note. Absent if the app can't. */
+  sendVoice?(chat: string, path: string, mime: string, ptt: boolean): Promise<void>;
 }
 
 /** WhatsApp as a Transport. Owner = a message you typed in your own chat ("Message yourself"). */
@@ -81,6 +84,7 @@ export function waTransport(wa: WAPort): Transport {
       await wa.sendText(chat, text);
     },
     sendFile: (chat, path, caption) => wa.sendFile(chat, path, caption),
+    ...(wa.sendVoice ? { sendVoice: (chat: string, path: string, mime: string, ptt: boolean) => wa.sendVoice!(chat, path, mime, ptt) } : {}),
   };
 }
 
@@ -100,6 +104,8 @@ export interface RemoteDeps {
   statusLines?: () => string[];
   /** Runs the self-check and returns a printable report. */
   doctor?: () => Promise<string>;
+  /** Text to a voice file for spoken replies. Absent = no voice replies. */
+  synthesize?: (text: string) => Promise<{ path: string; mime: string; ptt: boolean; cleanup: () => void } | null>;
   /** Speech-to-text for voice notes. Without it, voice notes get a "can't transcribe" reply. */
   transcribe?: (audio: Buffer, mime: string) => Promise<string>;
   /** For /usage: the daily token budget. */
@@ -125,6 +131,7 @@ const HELP = [
   "/jobs - list schedules and triggers",
   "/audit [n] - recent actions",
   "/usage - tokens used today",
+  "/voice on|off - answer voice notes with a voice note",
   "/doctor - check that everything is working",
   "/undo - put back the last file change",
   "/stop - cancel what I'm doing",
@@ -247,7 +254,7 @@ export class RemoteController {
       await this.say(m.chat, `🎤 Heard: "${heard}"`);
       this.d.log({ source: "phone", kind: "user", text: `🎤 ${heard}` });
       this.currentChat = m.chat;
-      await this.runAgent(m.chat, `[Voice note, transcribed automatically; it may contain mishearings, so if something risky is unclear, ask first] ${heard}`);
+      await this.runAgent(m.chat, `[Voice note, transcribed automatically; it may contain mishearings, so if something risky is unclear, ask first] ${heard}`, true);
       return;
     }
 
@@ -312,7 +319,7 @@ export class RemoteController {
     else if (e.type === "info") this.d.log({ source: "phone", kind: "info", text: e.text });
   }
 
-  private async runAgent(jid: string, text: string): Promise<void> {
+  private async runAgent(jid: string, text: string, fromVoice = false): Promise<void> {
     const agent = this.getAgent();
     if (this.lastActivity && this.now() - this.lastActivity > IDLE_RESET_MS) agent.reset();
     this.lastActivity = this.now();
@@ -330,6 +337,23 @@ export class RemoteController {
       clearTimeout(ack);
     }
     await this.say(jid, reply || (failed ? "Failed." : "Done."));
+    if (fromVoice && !failed && reply) await this.speakBack(jid, reply);
+  }
+
+  /** Also send the answer as a voice note, when the user asked for that and this chat app can carry audio. */
+  private async speakBack(jid: string, reply: string): Promise<void> {
+    if (!getSettings().voiceReplies || !this.d.synthesize || !this.t.sendVoice) return;
+    try {
+      const v = await this.d.synthesize(reply);
+      if (!v) return;
+      try {
+        await this.t.sendVoice(jid, v.path, v.mime, v.ptt);
+      } finally {
+        v.cleanup();
+      }
+    } catch (e) {
+      this.d.log({ source: "phone", kind: "info", text: `Voice reply failed: ${(e as Error).message}` });
+    }
   }
 
   /** Deterministic commands that work even when the LLM is rate-limited. They use the same permission + audit path. */
@@ -371,6 +395,16 @@ export class RemoteController {
           const r = await call("system_info");
           const extra = this.d.statusLines?.() ?? [];
           return void (await this.say(jid, [r.output, ...extra].join("\n")));
+        }
+        case "voice": {
+          if (who !== "owner") return void (await this.say(jid, "Only the owner can do that."));
+          const on = rest[0]?.toLowerCase();
+          if (on !== "on" && on !== "off") return void (await this.say(jid, `Voice replies are ${getSettings().voiceReplies ? "ON" : "off"}. Use /voice on or /voice off.`));
+          if (on === "on" && (!this.d.synthesize || !this.t.sendVoice)) return void (await this.say(jid, "This chat app or this computer can't send voice notes yet."));
+          updateSettings((st) => {
+            st.voiceReplies = on === "on";
+          });
+          return void (await this.say(jid, on === "on" ? "I'll answer your voice notes with a voice note (and the text)." : "Voice replies off."));
         }
         case "doctor": {
           if (!this.d.doctor) return void (await this.say(jid, "Doctor isn't available here."));

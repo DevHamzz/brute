@@ -219,6 +219,17 @@ export class TelegramBot extends EventEmitter implements Transport {
     }
   }
 
+  /** Opus/Ogg goes out as a real voice note; anything else as a document, which every phone can play. */
+  async sendVoice(chat: string, path: string, mime: string, ptt: boolean): Promise<void> {
+    const data = await readFile(path);
+    const form = new FormData();
+    form.set("chat_id", chat);
+    form.set(ptt ? "voice" : "document", new Blob([data], { type: mime }), basename(path));
+    const res = await this.f(`${this.base}/${ptt ? "sendVoice" : "sendDocument"}`, { method: "POST", body: form });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json?.ok === false) throw new Error(json?.description ?? `Telegram voice upload failed (${res.status})`);
+  }
+
   async sendFile(chat: string, path: string, caption?: string): Promise<void> {
     const data = await readFile(path);
     if (data.length > 50 * 1024 * 1024) throw new Error("file is over Telegram's 50 MB bot limit");

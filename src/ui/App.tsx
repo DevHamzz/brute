@@ -124,6 +124,7 @@ const HELP = [
   "  /do [WHAT TO DO]            act on whatever is in your clipboard (default: summarise)",
   "  (drag a file or folder into the window to have BRUTE read it)",
   "  /usage                      tokens used today, 7-day chart, free-limit warning",
+  "  /dashboard [on|lan|off]     read-only status page: jobs, tokens, providers, recent actions",
   "  /project [init|trust|untrust]  per-folder notes in BRUTE.md (asks before trusting a file)",
   "  /doctor                     test keys, providers, WhatsApp, Telegram, voice, clipboard",
   "  /providers                  which AI providers are in use and how fast each is",
@@ -530,6 +531,29 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
           setBudget(budgetStatus(cfg));
           push("info", usageReport(cfg));
           break;
+        case "dashboard": {
+          const sub = rest[0]?.toLowerCase() ?? "on";
+          if (sub === "off") {
+            void engine.stopDashboard().then((was) => push("info", was ? "Dashboard stopped." : "The dashboard wasn't running."));
+            break;
+          }
+          if (sub !== "on" && sub !== "lan") return push("error", "Usage: /dashboard [on|lan|off]");
+          const lan = sub === "lan";
+          void engine
+            .startDashboard(lan, () => agent.providerHealth().map((h) => ({ label: h.label, ok: h.ok, ms: h.ms })))
+            .then((url) =>
+              push(
+                "info",
+                `Dashboard (read-only) is running:\n${url}\n` +
+                  (lan
+                    ? "Open that link on your phone while it is on the same Wi-Fi. It is plain HTTP, so only use this on a network you trust. Anyone with the link can see your activity."
+                    : "This computer only. Use /dashboard lan to open it from your phone.") +
+                  "\nThe link contains a secret token: don't share it. /dashboard off stops it.",
+              ),
+            )
+            .catch((e) => push("error", `Dashboard: ${(e as Error).message}`));
+          break;
+        }
         case "project": {
           const sub = rest[0]?.toLowerCase();
           if (sub === "init") {

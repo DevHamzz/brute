@@ -115,7 +115,11 @@ export class FakeWA extends EventEmitter {
   readonly self = "2348000000001@s.whatsapp.net";
   sent: { jid: string; text: string }[] = [];
   files: { jid: string; path: string; caption?: string }[] = [];
+  voices: { jid: string; path: string; mime: string; ptt: boolean }[] = [];
   private n = 0;
+  async sendVoice(jid: string, path: string, mime: string, ptt: boolean) {
+    this.voices.push({ jid, path, mime, ptt });
+  }
 
   ownJids() {
     return [this.self, "99887766@lid"];

@@ -1,3 +1,8 @@
+import { describeSchedule } from "./jobs.js";
+import { usageFor, usageHistory } from "./usage.js";
+import { tailAudit } from "./audit.js";
+import { startDashboard, type DashboardHandle, type DashboardState } from "./dashboard.js";
+import { synthesize } from "./tts.js";
 import { formatDoctor, runDoctor } from "./doctor.js";
 import { EventEmitter } from "node:events";
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -128,6 +133,7 @@ export class Engine extends EventEmitter {
       log: (e) => this.activity(e),
       statusLines: () => this.statusLines(),
       doctor: () => this.doctor(),
+      synthesize: (t) => synthesize(t),
       transcribe: stt,
       cfgBudget: cfg,
     });
@@ -140,6 +146,7 @@ export class Engine extends EventEmitter {
         log: (e) => this.activity(e),
         statusLines: () => this.statusLines(),
         doctor: () => this.doctor(),
+        synthesize: (t) => synthesize(t),
         transcribe: stt,
         cfgBudget: cfg,
       });
@@ -178,6 +185,47 @@ export class Engine extends EventEmitter {
       remoteOn: getSettings().remote.enabled,
     });
     return formatDoctor(checks);
+  }
+
+  private dash?: DashboardHandle;
+
+  /** Everything the status page shows. Deliberately leaves out job prompts, results and tool output. */
+  dashboardState(providers: DashboardState["providers"] = []): DashboardState {
+    const u = usageFor();
+    return {
+      time: new Date().toISOString(),
+      status: this.statusLines(),
+      providers,
+      usage: { today: u.total, requests: u.requests, estimated: u.estimated, budget: this.cfg.dailyTokenBudget, days: usageHistory(7).map((d) => ({ date: d.date, total: d.total })) },
+      jobs: this.jobs.list().map((j: any) => ({
+        name: String(j.name).slice(0, 60),
+        type: j.type,
+        when: j.type === "schedule" ? describeSchedule(j.schedule) : `when a message contains: ${(j.contains ?? []).join(", ")}`.slice(0, 80),
+        enabled: j.enabled,
+        runs: j.runs,
+        lastRun: j.lastRun,
+      })),
+      actions: tailAudit(40)
+        .reverse()
+        .map((e) => ({ ts: e.ts, channel: e.channel, tool: e.tool, decision: e.decision, ok: e.ok, ms: e.ms, summary: JSON.stringify(e.args ?? "").slice(0, 120) })),
+    };
+  }
+
+  get dashboardUrl(): string | undefined {
+    return this.dash?.url;
+  }
+
+  async startDashboard(lan: boolean, providers: () => DashboardState["providers"]): Promise<string> {
+    await this.stopDashboard();
+    this.dash = await startDashboard({ lan, getState: () => this.dashboardState(providers()) });
+    return this.dash.url;
+  }
+
+  async stopDashboard(): Promise<boolean> {
+    if (!this.dash) return false;
+    await this.dash.stop();
+    this.dash = undefined;
+    return true;
   }
 
   statusLines(): string[] {

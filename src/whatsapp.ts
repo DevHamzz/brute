@@ -340,6 +340,13 @@ export class WhatsApp extends EventEmitter {
     this.remember(jid, caption ? `[file ${basename(path)}] ${caption}` : `[file ${basename(path)}]`, res?.key?.id ?? undefined);
   }
 
+  /** Send an audio file; ptt=true shows it as a voice note (needs Opus in Ogg). */
+  async sendVoice(jid: string, path: string, mime: string, ptt: boolean): Promise<void> {
+    const sock = this.requireOpen();
+    const res = await sock.sendMessage(jid, { audio: readFileSync(path), mimetype: mime, ptt });
+    this.remember(jid, "[voice reply]", res?.key?.id ?? undefined);
+  }
+
   /** Used by the whatsapp_send tool: resolves a name or number, sends, returns the contact's display name. */
   async send(target: string, text: string): Promise<string> {
     const jid = this.resolve(target);
