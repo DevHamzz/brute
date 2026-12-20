@@ -14,6 +14,7 @@ import { C, THEMES, THEME_NAMES, applyTheme, currentTheme, setTheme } from "../t
 import { readClipboard } from "../clipboard.js";
 import { buildDoMessage, buildDropMessage, DEFAULT_DO_INSTRUCTION, parseDropped } from "../dropped.js";
 import { clearHistory, formatHits, historyEnabled, searchHistory } from "../history.js";
+import { initProject, loadProject, trustProject, untrustProject } from "../project.js";
 import { speak, speakable } from "../speak.js";
 import { describeEntry, listUndo, undoLast } from "../undo.js";
 import { budgetStatus, compactNumber, usageReport } from "../usage.js";
@@ -123,6 +124,7 @@ const HELP = [
   "  /do [WHAT TO DO]            act on whatever is in your clipboard (default: summarise)",
   "  (drag a file or folder into the window to have BRUTE read it)",
   "  /usage                      tokens used today, 7-day chart, free-limit warning",
+  "  /project [init|trust|untrust]  per-folder notes in BRUTE.md (asks before trusting a file)",
   "  /doctor                     test keys, providers, WhatsApp, Telegram, voice, clipboard",
   "  /providers                  which AI providers are in use and how fast each is",
   "  /theme [name]               brute | skeuo | paper | mono",
@@ -274,6 +276,8 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
       } else if (getSettings().remote.enabled) {
         push("info", "Remote control is ON: message yourself on WhatsApp to command BRUTE (send /help there).");
       }
+      const proj = loadProject();
+      if (proj) push("info", proj.trusted ? `Project notes loaded from ${proj.path}` : `Found ${proj.path} but it isn't trusted yet, so BRUTE ignores it. Read it with /project, then /project trust.`);
       const ext = await engine.loadExtensions();
       ext.info.forEach((l) => push("info", l));
       ext.errors.forEach((l) => push("error", l));
@@ -526,6 +530,25 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
           setBudget(budgetStatus(cfg));
           push("info", usageReport(cfg));
           break;
+        case "project": {
+          const sub = rest[0]?.toLowerCase();
+          if (sub === "init") {
+            const r = initProject();
+            return push("info", r.created ? `Created ${r.path}. Fill it in, then run /project trust.` : `${r.path} already exists.`);
+          }
+          const p = loadProject();
+          if (!p) return push("info", "No BRUTE.md here or in a parent folder. Run /project init to create one for this folder.");
+          if (sub === "trust") {
+            trustProject(p);
+            return push("info", `Trusted ${p.path}. BRUTE will follow it from the next message. If the file changes you'll be asked again.`);
+          }
+          if (sub === "untrust") {
+            untrustProject(p);
+            return push("info", `No longer trusted: ${p.path}`);
+          }
+          push("info", `${p.path}  [${p.trusted ? "trusted, in use" : "NOT trusted, ignored"}]\n${p.content.slice(0, 1200)}${p.content.length > 1200 ? "\n…" : ""}${p.trusted ? "" : "\n\nRead it first. If you wrote it or trust whoever did, run /project trust."}`);
+          break;
+        }
         case "doctor":
           push("info", "Checking your setup…");
           void engine

@@ -14,6 +14,8 @@ export interface Settings {
   theme: string;
   /** Read replies aloud on this computer. */
   speak: boolean;
+  /** BRUTE.md files you chose to trust: path -> sha256 of the contents you saw. */
+  trustedProjects: Record<string, string>;
 }
 
 export const digitsOnly = (s: string) => s.replace(/\D/g, "");
@@ -33,9 +35,13 @@ export function getSettings(): Settings {
       },
       theme: typeof raw?.theme === "string" ? raw.theme : "brute",
       speak: raw?.speak === true,
+      trustedProjects:
+        raw?.trustedProjects && typeof raw.trustedProjects === "object"
+          ? Object.fromEntries(Object.entries(raw.trustedProjects).filter(([, v]) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v as string))) as Record<string, string>
+          : {},
     };
   } catch {
-    return { remote: { enabled: false, allow: [] }, telegram: {}, theme: "brute", speak: false };
+    return { remote: { enabled: false, allow: [] }, telegram: {}, theme: "brute", speak: false, trustedProjects: {} };
   }
 }
 
