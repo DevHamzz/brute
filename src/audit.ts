@@ -36,6 +36,8 @@ const BLANK_FIELDS: Record<string, string[]> = {
 const QUIET_OUTPUT = new Set([
   "clipboard_read",
   "read_file",
+  "read_document",
+  "search_history",
   "fetch_url",
   "http_request",
   "recall",

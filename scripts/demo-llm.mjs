@@ -48,6 +48,19 @@ http
         });
       }
 
+      if (user.includes("tidy my downloads")) {
+        if (toolMsgs.length === 0)
+          return reply(
+            res,
+            call("p1", "propose_plan", {
+              title: "Tidy the Downloads folder",
+              steps: ["List what is in Downloads", "Create folders: Docs, Images, Installers", "Move each file into its folder (undoable with /undo)"],
+              tools: ["list_dir", "move_path"],
+            }),
+          );
+        return reply(res, { role: "assistant", content: "Plan noted. (demo model stops here)" });
+      }
+
       if (user.includes("mum")) {
         if (toolMsgs.length === 0)
           return reply(res, call("w1", "whatsapp_send", { to: "Mum", text: "On my way! Be there in 20 minutes." }));

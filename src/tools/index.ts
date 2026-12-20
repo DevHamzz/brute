@@ -3,7 +3,11 @@ import type { JobHub } from "../jobs.js";
 import type { WhatsApp } from "../whatsapp.js";
 import { browserTools } from "./browser.js";
 import { desktopTools } from "./desktop.js";
+import { docTools } from "./docs.js";
 import { fileTools } from "./files.js";
+import { historyTools } from "./history.js";
+import { planTools } from "./plan.js";
+import { undoTools } from "./undo.js";
 import type { ToolHost } from "./host.js";
 import { jobTools } from "./jobs.js";
 import { selfTools } from "./self.js";
@@ -19,6 +23,10 @@ export function buildTools(wa: WhatsApp, host: ToolHost, cfg: Config, hub: JobHu
     ...desktopTools,
     ...visionTools(cfg),
     ...fileTools,
+    ...docTools,
+    ...planTools,
+    ...undoTools,
+    ...historyTools,
     ...webTools,
     ...browserTools,
     ...whatsappTools(wa),

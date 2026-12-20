@@ -21,3 +21,10 @@ export const auditFile = () => join(dataDir(), "audit.jsonl");
 export const jobsFile = () => join(dataDir(), "jobs.json");
 export const lockFile = () => join(dataDir(), "engine.lock");
 export const daemonLogFile = () => join(dataDir(), "daemon.log");
+export const usageFile = () => join(dataDir(), "usage.json");
+export const historyFile = () => join(dataDir(), "history.jsonl");
+export const undoDir = () => {
+  const d = join(dataDir(), "undo");
+  mkdirSync(d, { recursive: true });
+  return d;
+};

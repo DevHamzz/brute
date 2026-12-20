@@ -184,7 +184,7 @@ def main():
         "HOME": home, "USERPROFILE": home,
         "PROVIDER": "groq", "API_KEY": "demo",
         "BASE_URL": f"http://127.0.0.1:{PORT}/v1",
-        "MODEL": "llama-3.3-70b-versatile",
+        "MODEL": "llama-3.3-70b-versatile", "DAILY_TOKEN_BUDGET": "20000", "ROUTER": "off",
         "TERM": "xterm-256color", "COLORTERM": "truecolor", "FORCE_COLOR": "3",
         "COLUMNS": str(COLS), "LINES": str(ROWS),
     }
@@ -214,6 +214,34 @@ def main():
         paint(t.screen, os.path.join(OUT, "confirm.png"), "BRUTE  ~  asks before it acts")
         t.press("n")
         t.close()
+
+        # 3b) Plan mode: one approval for a whole task
+        t = Term(env)
+        t.wait_for("COMMAND")
+        t.type("/plan tidy my downloads")
+        t.press("\r")
+        t.wait_for("once", timeout=60)
+        paint(t.screen, os.path.join(OUT, "plan.png"), "BRUTE  ~  approve a plan once")
+        t.press("n")
+        t.close()
+
+        # 3c) The skeuomorphic theme, a few tokens already used so the TOK chip and /usage show
+        os.makedirs(os.path.join(home, ".brute"), exist_ok=True)
+        with open(os.path.join(home, ".brute", "settings.json"), "w") as f:
+            f.write('{"remote":{"enabled":false,"allow":[]},"telegram":{},"theme":"skeuo","speak":false}')
+        t = Term(env)
+        t.wait_for("COMMAND")
+        t.type("what's in the src folder and what time is it?")
+        t.press("\r")
+        t.wait_for("It is ", timeout=60)
+        t.wait_for("COMMAND")
+        t.type("/usage")
+        t.press("\r")
+        t.wait_for("Today", timeout=20)
+        paint(t.screen, os.path.join(OUT, "skeuo.png"), "BRUTE  ~  skeuomorphic theme + usage")
+        t.close()
+        with open(os.path.join(home, ".brute", "settings.json"), "w") as f:
+            f.write('{"remote":{"enabled":false,"allow":[]},"telegram":{},"theme":"brute","speak":false}')
 
         # 4) Linking WhatsApp: the standard QR code. demo-app.tsx fakes the WhatsApp socket so no phone is needed.
         globals()["ROWS"] = 52  # the QR code is tall; give it a window it fits in

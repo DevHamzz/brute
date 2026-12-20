@@ -4,6 +4,8 @@ import type { Agent, AgentEvent, ConfirmRequest, Decision } from "./agent.js";
 import type { RunQueue } from "./queue.js";
 import { digitsOnly, getSettings, updateSettings } from "./settings.js";
 import type { InboundMessage } from "./whatsapp.js";
+import { usageReport } from "./usage.js";
+import { listUndo } from "./undo.js";
 
 /** Everything BRUTE sends to the phone starts with this, so it can recognise (and ignore) its own echoes. */
 export const PREFIX = "🤖 ";
@@ -23,8 +25,69 @@ export interface WAPort extends EventEmitter {
   sendFile(jid: string, path: string, caption?: string): Promise<void>;
 }
 
+/** A command arriving from any chat app, after the transport has decided who sent it. */
+export interface RemoteInbound {
+  id: string;
+  /** Chat to reply to. */
+  chat: string;
+  text: string;
+  /** Unix seconds. */
+  ts: number;
+  /** owner = you; allowed = an allow-listed number; undefined = nobody we answer. */
+  who: "owner" | "allowed" | undefined;
+  /** Present for voice notes (text is empty until they are transcribed). */
+  voice?: { download(): Promise<{ buffer: Buffer; mime: string }>; seconds?: number };
+}
+
+/** A chat app BRUTE can be driven from (WhatsApp, Telegram). */
+export interface Transport {
+  readonly name: string;
+  /** Prefix on everything BRUTE sends, so echoes can be recognised. */
+  readonly prefix: string;
+  /** Connected and able to send. */
+  readonly ready: boolean;
+  /** The owner's own chat: where approvals and job results go. */
+  ownerChat(): string | undefined;
+  /** Turn a raw event from this app into a RemoteInbound. */
+  parse(raw: any): RemoteInbound;
+  subscribe(handler: (raw: any) => void): () => void;
+  sendText(chat: string, text: string): Promise<void>;
+  sendFile(chat: string, path: string, caption?: string): Promise<void>;
+}
+
+/** WhatsApp as a Transport. Owner = a message you typed in your own chat ("Message yourself"). */
+export function waTransport(wa: WAPort): Transport {
+  const isSelf = (jid: string) => wa.ownJids().includes(jid);
+  return {
+    name: "whatsapp",
+    prefix: PREFIX,
+    get ready() {
+      return wa.status === "open";
+    },
+    ownerChat: () => wa.ownJids()[0],
+    parse(m: InboundMessage): RemoteInbound {
+      let who: RemoteInbound["who"];
+      if (m.isGroup) who = undefined;
+      else if (isSelf(m.jid)) who = m.fromMe ? "owner" : undefined;
+      else if (m.fromMe) who = undefined; // the owner typing to someone else is not a command
+      else who = getSettings().remote.allow.includes(digitsOnly(m.jid.split("@")[0])) ? "allowed" : undefined;
+      return { id: m.id, chat: m.jid, text: m.text, ts: m.ts, who, voice: m.voice ? { download: m.voice.download, seconds: m.voice.seconds } : undefined };
+    },
+    subscribe(handler) {
+      wa.on("inbound", handler);
+      return () => void wa.off("inbound", handler);
+    },
+    async sendText(chat, text) {
+      await wa.sendText(chat, text);
+    },
+    sendFile: (chat, path, caption) => wa.sendFile(chat, path, caption),
+  };
+}
+
 export interface RemoteDeps {
-  wa: WAPort;
+  /** WhatsApp (kept for convenience): wrapped with waTransport. Give either this or `transport`. */
+  wa?: WAPort;
+  transport?: Transport;
   queue: RunQueue;
   /** Build the phone's agent. Called once, lazily. */
   makeAgent: (hooks: {
@@ -35,6 +98,10 @@ export interface RemoteDeps {
   log: (e: ActivityEvent) => void;
   /** Extra summary lines for /status. */
   statusLines?: () => string[];
+  /** Speech-to-text for voice notes. Without it, voice notes get a "can't transcribe" reply. */
+  transcribe?: (audio: Buffer, mime: string) => Promise<string>;
+  /** For /usage: the daily token budget. */
+  cfgBudget?: { dailyTokenBudget: number };
   now?: () => number;
   approvalTimeoutMs?: number;
 }
@@ -55,6 +122,8 @@ const HELP = [
   "/status - battery, uptime, jobs",
   "/jobs - list schedules and triggers",
   "/audit [n] - recent actions",
+  "/usage - tokens used today",
+  "/undo - put back the last file change",
   "/stop - cancel what I'm doing",
   "/clear - forget this conversation",
   "/off - turn remote control off (re-enable from the laptop)",
@@ -67,16 +136,27 @@ export class RemoteController {
   private lastActivity = 0;
   private currentChat = "";
   private pending?: { resolve: (d: Decision) => void; timer: NodeJS.Timeout };
-  private listener = (m: InboundMessage) => void this.onInbound(m);
+  private unsubscribe?: () => void;
+  private t: Transport;
 
-  constructor(private d: RemoteDeps) {}
+  constructor(private d: RemoteDeps) {
+    if (d.transport) this.t = d.transport;
+    else if (d.wa) this.t = waTransport(d.wa);
+    else throw new Error("RemoteController needs a transport or a WhatsApp client");
+  }
+
+  get transport(): Transport {
+    return this.t;
+  }
 
   attach() {
-    this.d.wa.on("inbound", this.listener);
+    this.unsubscribe?.();
+    this.unsubscribe = this.t.subscribe((raw) => void this.onInbound(raw));
   }
 
   detach() {
-    this.d.wa.off("inbound", this.listener);
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     this.dropPending("no");
   }
 
@@ -86,28 +166,20 @@ export class RemoteController {
 
   /** The owner's own chat: where approvals go and where job results are delivered. */
   ownerChat(): string | undefined {
-    return this.d.wa.ownJids()[0];
+    return this.t.ownerChat();
   }
 
-  private isSelfChat(jid: string): boolean {
-    return this.d.wa.ownJids().includes(jid);
+  /** Can this transport ask the owner something right now? */
+  canAsk(): boolean {
+    return getSettings().remote.enabled && !!this.t.ownerChat() && this.t.ready;
   }
 
-  /** Who may command BRUTE: the owner's own chat, plus any allow-listed numbers (never groups). */
-  private authorize(m: InboundMessage): "owner" | "allowed" | undefined {
-    if (m.isGroup) return undefined;
-    if (this.isSelfChat(m.jid)) return m.fromMe ? "owner" : undefined;
-    if (m.fromMe) return undefined; // the owner typing to someone else is not a command
-    const digits = digitsOnly(m.jid.split("@")[0]);
-    return getSettings().remote.allow.includes(digits) ? "allowed" : undefined;
-  }
-
-  private async say(jid: string, text: string): Promise<void> {
+  private async say(chat: string, text: string): Promise<void> {
     const body = text.length > MAX_REPLY ? `${text.slice(0, MAX_REPLY)}\n… (truncated)` : text;
     try {
-      await this.d.wa.sendText(jid, PREFIX + body);
+      await this.t.sendText(chat, this.t.prefix + body);
     } catch (e) {
-      this.d.log({ source: "system", kind: "error", text: `Could not reply on WhatsApp: ${(e as Error).message}` });
+      this.d.log({ source: "system", kind: "error", text: `Could not reply on ${this.t.name}: ${(e as Error).message}` });
     }
   }
 
@@ -125,7 +197,7 @@ export class RemoteController {
    */
   askOwner(summary: string, label: string): Promise<Decision> {
     const jid = this.ownerChat();
-    if (!getSettings().remote.enabled || !jid || this.d.wa.status !== "open") return Promise.resolve("no");
+    if (!jid || !this.canAsk()) return Promise.resolve("no");
     this.dropPending("no");
     const ms = this.d.approvalTimeoutMs ?? 5 * 60_000;
     return new Promise<Decision>((resolve) => {
@@ -147,17 +219,34 @@ export class RemoteController {
     return false;
   }
 
-  async onInbound(m: InboundMessage): Promise<void> {
+  async onInbound(raw: any): Promise<void> {
     if (!getSettings().remote.enabled) return;
-    const text = m.text.trim();
-    if (!text) return;
-    if (text.startsWith(PREFIX.trim())) return; // BRUTE's own reply echoing back
-    const who = this.authorize(m);
+    const m = this.t.parse(raw);
+    const who = m.who;
     if (!who) return;
+    let text = m.text.trim();
+    if (!text && !m.voice) return;
+    if (this.t.prefix && text.startsWith(this.t.prefix.trim())) return; // BRUTE's own reply echoing back
     if (Math.abs(this.now() - m.ts * 1000) > FRESH_MS) return; // stale or replayed
     if (this.seen.has(m.id)) return;
     this.seen.add(m.id);
     if (this.seen.size > 500) this.seen.delete(this.seen.values().next().value as string);
+
+    // Voice notes are never an approval, and never a slash command: mishearing "no" as "yes" must be impossible.
+    if (m.voice) {
+      if (this.pending && who === "owner") {
+        await this.say(m.chat, "An approval is waiting. Please type YES or NO; voice notes can't approve actions.");
+        return;
+      }
+      if (this.rateLimited()) return void (await this.say(m.chat, "Slow down: too many commands in the last minute."));
+      const heard = await this.hear(m);
+      if (!heard) return;
+      await this.say(m.chat, `🎤 Heard: "${heard}"`);
+      this.d.log({ source: "phone", kind: "user", text: `🎤 ${heard}` });
+      this.currentChat = m.chat;
+      await this.runAgent(m.chat, `[Voice note, transcribed automatically; it may contain mishearings, so if something risky is unclear, ask first] ${heard}`);
+      return;
+    }
 
     // An answer to a pending approval request (only the owner's own chat may answer).
     if (this.pending && who === "owner") {
@@ -168,14 +257,34 @@ export class RemoteController {
     }
 
     if (this.rateLimited()) {
-      await this.say(m.jid, "Slow down: too many commands in the last minute.");
+      await this.say(m.chat, "Slow down: too many commands in the last minute.");
       return;
     }
 
     this.d.log({ source: "phone", kind: "user", text });
-    this.currentChat = m.jid;
-    if (text.startsWith("/")) return this.fastCommand(m.jid, text, who);
-    await this.runAgent(m.jid, text);
+    this.currentChat = m.chat;
+    if (text.startsWith("/")) return this.fastCommand(m.chat, text, who);
+    await this.runAgent(m.chat, text);
+  }
+
+  /** Download and transcribe a voice note. Returns "" (after telling the user why) on failure. */
+  private async hear(m: RemoteInbound): Promise<string> {
+    if (!this.d.transcribe) {
+      await this.say(m.chat, "Voice notes aren't set up. Set STT in .env (see the README), or type your command.");
+      return "";
+    }
+    try {
+      const { buffer, mime } = await m.voice!.download();
+      const text = (await this.d.transcribe(buffer, mime)).trim();
+      if (!text) {
+        await this.say(m.chat, "I couldn't hear any words in that voice note.");
+        return "";
+      }
+      return text;
+    } catch (e) {
+      await this.say(m.chat, `Couldn't transcribe that voice note: ${(e as Error).message}`);
+      return "";
+    }
   }
 
   private getAgent(): Agent {
@@ -184,7 +293,7 @@ export class RemoteController {
         confirm: (req) => this.askOwner(req.summary, "BRUTE"),
         emit: (e) => this.forward(e),
         sendFile: async (path, caption) => {
-          await this.d.wa.sendFile(this.currentChat, path, caption);
+          await this.t.sendFile(this.currentChat, path, caption);
           return "Sent to your phone.";
         },
       });
@@ -263,6 +372,14 @@ export class RemoteController {
         case "jobs": {
           const r = await call("list_jobs");
           return void (await this.say(jid, r.output));
+        }
+        case "usage":
+          return void (await this.say(jid, usageReport(this.d.cfgBudget ?? { dailyTokenBudget: 0 })));
+        case "undo": {
+          const last = listUndo(1)[0];
+          if (!last) return void (await this.say(jid, "Nothing to undo."));
+          const r = await call("undo_last");
+          return void (await this.say(jid, r.ok ? r.output : r.output));
         }
         case "audit": {
           const n = Math.min(20, Math.max(1, Number(rest[0]) || 8));

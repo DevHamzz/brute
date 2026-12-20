@@ -2,6 +2,7 @@ import os from "node:os";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { exec, fmt, isMac, isWin, ps } from "./exec.js";
+import { readClipboard, writeClipboard } from "../clipboard.js";
 import { saveScreenshot } from "../vision.js";
 import { num, str, type Tool } from "./types.js";
 
@@ -141,9 +142,7 @@ export const systemTools: Tool[] = [
     description: "Read the current text on the clipboard.",
     parameters: { type: "object", properties: {} },
     async run() {
-      if (isWin) return fmt(await ps("Get-Clipboard -Raw"));
-      if (isMac) return fmt(await exec("pbpaste", []));
-      return unsupported("clipboard_read");
+      return await readClipboard();
     },
   },
   {
@@ -156,9 +155,8 @@ export const systemTools: Tool[] = [
     },
     async run(a) {
       const text = str(a, "text");
-      if (!isWin) return unsupported("clipboard_write");
-      const r = await ps("Set-Clipboard -Value $env:BRUTE_TEXT", { BRUTE_TEXT: text });
-      return r.code === 0 ? `Copied ${text.length} characters to the clipboard.` : fmt(r);
+      await writeClipboard(text);
+      return `Copied ${text.length} characters to the clipboard.`;
     },
   },
   {

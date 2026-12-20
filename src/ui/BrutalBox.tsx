@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, measureElement, type DOMElement } from "ink";
-import { C } from "../theme.js";
+import { C, bevel, currentTheme } from "../theme.js";
 
 interface BrutalBoxProps {
   children: React.ReactNode;
@@ -26,6 +26,8 @@ export function BrutalBox({ children, color = C.yellow, shadow = C.red, title, w
     if (w !== size.w || h !== size.h) setSize({ w, h });
   });
 
+  const skeuo = currentTheme().skeuo;
+  const edge = bevel(color);
   return (
     <Box flexDirection="column">
       <Box>
@@ -34,13 +36,15 @@ export function BrutalBox({ children, color = C.yellow, shadow = C.red, title, w
           flexDirection="column"
           borderStyle="bold"
           borderColor={color}
+          // Skeuomorphic skin: light catches the top-left edges, the bottom-right ones fall into shadow.
+          {...(skeuo ? { borderTopColor: edge.hi, borderLeftColor: edge.hi, borderBottomColor: edge.lo, borderRightColor: edge.lo } : {})}
           paddingX={1}
           width={width}
           flexShrink={0}
         >
           {title ? (
             <Text>
-              <Text color={C.red}>●</Text> <Text color={C.yellow}>●</Text> <Text color={C.green}>●</Text>
+              <Text color={C.red}>{skeuo ? "◉" : "●"}</Text> <Text color={C.yellow}>{skeuo ? "◉" : "●"}</Text> <Text color={C.green}>{skeuo ? "◉" : "●"}</Text>
               {"  "}
               <Text color={color} bold>
                 {title}
@@ -52,13 +56,13 @@ export function BrutalBox({ children, color = C.yellow, shadow = C.red, title, w
         <Box flexDirection="column" marginTop={1}>
           {Array.from({ length: Math.max(size.h - 1, 0) }, (_, i) => (
             <Text key={i} color={shadow}>
-              █
+              {skeuo ? "▓" : "█"}
             </Text>
           ))}
         </Box>
       </Box>
       <Box marginLeft={1}>
-        <Text color={shadow}>{"▀".repeat(size.w)}</Text>
+        <Text color={shadow}>{(skeuo ? "▓" : "▀").repeat(size.w)}</Text>
       </Box>
     </Box>
   );

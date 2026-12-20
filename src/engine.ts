@@ -6,6 +6,8 @@ import { type Incoming, type Job, JobStore, Scheduler } from "./jobs.js";
 import { connectMcp } from "./mcp.js";
 import { lockFile } from "./paths.js";
 import { RunQueue } from "./queue.js";
+import { sttAvailable, transcribe } from "./stt.js";
+import { TelegramBot } from "./telegram.js";
 import { PREFIX, type ActivityEvent, RemoteController } from "./remote.js";
 import { getSettings } from "./settings.js";
 import type { ToolHost } from "./tools/host.js";
@@ -98,6 +100,9 @@ export class Engine extends EventEmitter {
   readonly jobs = new JobStore();
   readonly scheduler: Scheduler;
   readonly remote: RemoteController;
+  /** Telegram, when TELEGRAM_BOT_TOKEN is set. */
+  readonly telegram?: TelegramBot;
+  readonly tgRemote?: RemoteController;
   /** True when this process holds the engine lock and therefore runs WhatsApp, remote control and schedules. */
   owner = false;
 
@@ -112,13 +117,29 @@ export class Engine extends EventEmitter {
       run: (job, incoming) => this.runJob(job, incoming),
       log: (text) => this.activity({ source: "system", kind: "info", text }),
     });
+    const stt = sttAvailable(cfg) ? (audio: Buffer, mime: string) => transcribe(cfg, audio, mime) : undefined;
     this.remote = new RemoteController({
       wa,
       queue: this.queue,
       makeAgent: (hooks) => this.createAgent("whatsapp", hooks),
       log: (e) => this.activity(e),
       statusLines: () => this.statusLines(),
+      transcribe: stt,
+      cfgBudget: cfg,
     });
+    if (cfg.telegramToken) {
+      this.telegram = new TelegramBot({ token: cfg.telegramToken });
+      this.tgRemote = new RemoteController({
+        transport: this.telegram,
+        queue: this.queue,
+        makeAgent: (hooks) => this.createAgent("whatsapp", hooks), // same "phone" channel rules
+        log: (e) => this.activity(e),
+        statusLines: () => this.statusLines(),
+        transcribe: stt,
+        cfgBudget: cfg,
+      });
+      this.telegram.on("fatal", (text: string) => this.activity({ source: "system", kind: "error", text }));
+    }
     host.setBuiltin(buildTools(wa, host, cfg, { store: this.jobs, runNow: (name) => this.runNow(name) }));
   }
 
@@ -148,7 +169,7 @@ export class Engine extends EventEmitter {
     const s = getSettings();
     const jobs = this.jobs.list();
     return [
-      `Remote control: ${s.remote.enabled ? "ON" : "off"} | WhatsApp: ${this.wa.status}`,
+      `Remote control: ${s.remote.enabled ? "ON" : "off"} | WhatsApp: ${this.wa.status}${this.telegram ? ` | Telegram: ${this.telegram.ready ? "on" : this.telegram.paired ? "connecting" : "not paired"}` : ""}`,
       `Jobs: ${jobs.filter((j) => j.type === "schedule").length} scheduled, ${jobs.filter((j) => j.type === "trigger").length} triggers`,
     ];
   }
@@ -163,7 +184,11 @@ export class Engine extends EventEmitter {
     this.owner = true;
     process.once("exit", releaseLock);
     this.remote.attach();
+    this.tgRemote?.attach();
     this.wa.on("inbound", this.onInbound);
+    if (this.telegram) {
+      this.telegram.start().catch((e) => this.activity({ source: "system", kind: "error", text: `Telegram: ${(e as Error).message}` }));
+    }
     this.scheduler.start();
     if (this.wa.hasSession()) {
       void this.wa.connect().catch((e) => this.activity({ source: "system", kind: "error", text: `WhatsApp: ${(e as Error).message}` }));
@@ -174,6 +199,8 @@ export class Engine extends EventEmitter {
   async stop(): Promise<void> {
     this.scheduler.stop();
     this.remote.detach();
+    this.tgRemote?.detach();
+    this.telegram?.stop();
     this.wa.off("inbound", this.onInbound);
     this.wa.close();
     releaseLock();
@@ -181,7 +208,7 @@ export class Engine extends EventEmitter {
 
   /** Fresh messages from other people feed the triggers. */
   private onInbound = (m: InboundMessage) => {
-    if (m.fromMe || m.text.startsWith(PREFIX.trim())) return;
+    if (m.fromMe || !m.text || m.text.startsWith(PREFIX.trim())) return;
     if (Math.abs(Date.now() / 1000 - m.ts) > 120) return;
     this.scheduler.onMessage({
       jid: m.jid,
@@ -193,12 +220,24 @@ export class Engine extends EventEmitter {
     });
   };
 
-  /** Where job results and approvals go. Returns false if WhatsApp isn't available. */
+  /** The first chat app that can reach the owner right now (WhatsApp first, then Telegram). */
+  private reachable(): RemoteController | undefined {
+    return [this.remote, this.tgRemote].find((r) => r?.canAsk()) as RemoteController | undefined;
+  }
+
+  /** Ask the owner to approve something, on whichever phone app is connected. */
+  askOwner(summary: string, label: string): Promise<Decision> {
+    const r = this.reachable();
+    return r ? r.askOwner(summary, label) : Promise.resolve("no");
+  }
+
+  /** Where job results go. Returns false if no phone app is available. */
   async notifyOwner(text: string): Promise<boolean> {
-    const jid = this.remote.ownerChat();
-    if (!jid || this.wa.status !== "open") return false;
+    const r = this.reachable();
+    const chat = r?.ownerChat();
+    if (!r || !chat) return false;
     try {
-      await this.wa.sendText(jid, PREFIX + (text.length > 3800 ? `${text.slice(0, 3800)}\n… (truncated)` : text));
+      await r.transport.sendText(chat, r.transport.prefix + (text.length > 3800 ? `${text.slice(0, 3800)}\n… (truncated)` : text));
       return true;
     } catch {
       return false;
@@ -224,12 +263,13 @@ export class Engine extends EventEmitter {
         const agent = this.createAgent("job", {
           jobName: job.name,
           allowTools: job.allowTools,
-          confirm: (req) => this.remote.askOwner(req.summary, `Job "${job.name}"`),
+          confirm: (req) => this.askOwner(req.summary, `Job "${job.name}"`),
           emit: this.jobEmitter(),
           sendFile: async (path, caption) => {
-            const jid = this.remote.ownerChat();
-            if (!jid || this.wa.status !== "open") throw new Error("WhatsApp is not connected, so the file could not be sent.");
-            await this.wa.sendFile(jid, path, caption);
+            const r = this.reachable();
+            const chat = r?.ownerChat();
+            if (!r || !chat) throw new Error("No phone app is connected, so the file could not be sent.");
+            await r.transport.sendFile(chat, path, caption);
             return "Sent to your phone.";
           },
         });
@@ -256,6 +296,6 @@ export class Engine extends EventEmitter {
     const job = this.jobs.get(name);
     if (!job) return `No job named "${name}".`;
     this.scheduler.fire(job);
-    return `Started "${job.name}". Its result goes to your phone${this.wa.status === "open" ? "" : " (WhatsApp is offline, so it will only appear in the log)"}.`;
+    return `Started "${job.name}". Its result goes to your phone${this.reachable() ? "" : " (your phone app is offline, so it will only appear in the log)"}.`;
   }
 }

@@ -10,7 +10,13 @@ import { addRule, formatRule, listRules, removeRules, type Effect } from "../per
 import { openFile, qrPngPath, renderQr, saveQrPng, type RenderedQr } from "../qr.js";
 import type { ActivityEvent } from "../remote.js";
 import { digitsOnly, getSettings, updateSettings } from "../settings.js";
-import { C } from "../theme.js";
+import { C, THEMES, THEME_NAMES, applyTheme, currentTheme, setTheme } from "../theme.js";
+import { readClipboard } from "../clipboard.js";
+import { buildDoMessage, buildDropMessage, DEFAULT_DO_INSTRUCTION, parseDropped } from "../dropped.js";
+import { clearHistory, formatHits, historyEnabled, searchHistory } from "../history.js";
+import { speak, speakable } from "../speak.js";
+import { describeEntry, listUndo, undoLast } from "../undo.js";
+import { budgetStatus, compactNumber, usageReport } from "../usage.js";
 import type { ToolHost } from "../tools/host.js";
 import { TERMINAL_CTX } from "../tools/types.js";
 import type { WAStatus, WhatsApp } from "../whatsapp.js";
@@ -111,6 +117,15 @@ const HELP = [
   "  /remote allow|disallow N    extra phone numbers allowed to command BRUTE",
   "  /jobs  /jobs run|rm NAME    scheduled tasks and triggers",
   "  /permissions                saved rules   /allow|/deny|/ask TOOL [REGEX]   /unrule TOOL",
+  "  /plan TASK                  BRUTE shows a plan, you approve once, then it runs",
+  "  /undo  /undo list           put back files BRUTE changed (shell commands can't be undone)",
+  "  /history WORDS  /history clear   search what you asked before (local file)",
+  "  /do [WHAT TO DO]            act on whatever is in your clipboard (default: summarise)",
+  "  (drag a file or folder into the window to have BRUTE read it)",
+  "  /usage                      tokens used today, 7-day chart, free-limit warning",
+  "  /theme [name]               brute | skeuo | paper | mono",
+  "  /speak on|off               read replies aloud on this computer",
+  "  /telegram [pair|unpair]     second phone remote (needs TELEGRAM_BOT_TOKEN)",
   "  /audit [N]  /stop  /tools  /plugins  /memory  /clear  /exit",
   "Dangerous actions ask first: Y once, A always this session, P always (saved rule), N deny.",
 ].join("\n");
@@ -122,6 +137,10 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
   const termRows = stdout?.rows ?? 40;
   const boxWidth = Math.max(40, Math.min(cols - 3, 110));
 
+  useState(() => {
+    applyTheme(getSettings().theme);
+    return 0;
+  });
   const idRef = useRef(1);
   const [items, setItems] = useState<Item[]>([{ id: 0, kind: "banner", text: "" }]);
   const [value, setValue] = useState("");
@@ -132,6 +151,12 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
   const [qr, setQr] = useState<RenderedQr | null>(null);
   const [remoteOn, setRemoteOn] = useState(getSettings().remote.enabled);
   const [jobCount, setJobCount] = useState(engine.jobs.list().length);
+  const [model, setModel] = useState(cfg.model);
+  const [themeName, setThemeName] = useState(getSettings().theme);
+  const [budget, setBudget] = useState(() => budgetStatus(cfg));
+  const [tgState, setTgState] = useState<string>("");
+  const speakRef = useRef(getSettings().speak);
+  const lastReply = useRef("");
 
   const push = useCallback((kind: Kind, text: string, ok?: boolean) => {
     setItems((prev) => [...prev, { id: idRef.current++, kind, text, ok }]);
@@ -143,7 +168,10 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
     agentRef.current = engine.createAgent("terminal", {
       confirm: (req) => new Promise<Decision>((resolve) => setPending({ req, resolve })),
       emit: (e: AgentEvent) => {
-        if (e.type === "assistant") push("assistant", e.text);
+        if (e.type === "assistant") {
+          lastReply.current = e.text;
+          push("assistant", e.text);
+        } else if (e.type === "model") setModel(e.routed ? `${e.model} (fast)` : e.model);
         else if (e.type === "tool_call") push("tool", `${e.name} ${compactArgs(e.args)}`);
         else if (e.type === "tool_result") push("result", clip(e.output, 500), e.ok);
         else if (e.type === "error") push("error", e.text);
@@ -247,9 +275,12 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
     const t = setInterval(() => {
       setRemoteOn(getSettings().remote.enabled);
       setJobCount(engine.jobs.list().length);
+      setBudget(budgetStatus(cfg));
+      const tg = engine.telegram;
+      setTgState(!tg ? "" : tg.ready ? "on" : tg.paired ? "..." : "pair");
     }, 3000);
     return () => clearInterval(t);
-  }, [engine]);
+  }, [engine, cfg]);
 
   // Confirmation keys
   useInput(
@@ -288,6 +319,29 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
       }
     },
     [push],
+  );
+
+  // Reset the scrollback so a theme change repaints everything in the new colours.
+  const resetScreen = useCallback(() => {
+    stdout?.write("\x1b[2J\x1b[3J\x1b[H");
+    setItems([]);
+  }, [stdout]);
+
+  const sendToAgent = useCallback(
+    (shown: string, message: string) => {
+      if (busy) return push("info", "Still working on the last request. /stop cancels it.");
+      push("user", shown);
+      setBusy(true);
+      engine.queue
+        .run("terminal", (signal) => agent.send(message, { signal }))
+        .then(() => {
+          setBudget(budgetStatus(cfg));
+          if (speakRef.current && lastReply.current) void speak(speakable(lastReply.current)).catch(() => {});
+        })
+        .catch((e) => push("error", (e as Error).message))
+        .finally(() => setBusy(false));
+    },
+    [agent, busy, cfg, engine, push],
   );
 
   const runCommand = useCallback(
@@ -404,6 +458,93 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
           push("info", lines.length ? lines.join("\n") : "Nothing logged yet.");
           break;
         }
+        case "plan": {
+          const task = rest.join(" ").trim();
+          if (!task) return push("error", "Usage: /plan TASK   e.g. /plan clean up my Downloads folder");
+          sendToAgent(task, `Plan first. Before doing anything, call propose_plan with clear steps and the tools you expect to use. Then carry out the plan once it is approved.\n\nTask: ${task}`);
+          break;
+        }
+        case "undo": {
+          if (rest[0] === "list") {
+            const l = listUndo(10);
+            push("info", l.length ? l.map(describeEntry).join("\n") : "Nothing to undo.");
+            break;
+          }
+          const r = undoLast();
+          if (!r.entry) push("info", "Nothing to undo.");
+          else
+            push(
+              r.problems.length ? "error" : "info",
+              [`Undid: ${describeEntry(r.entry)}`, ...r.restored.map((x) => `  restored ${x}`), ...r.removed.map((x) => `  removed ${x}`), ...r.problems.map((x) => `! ${x}`)].join("\n"),
+            );
+          break;
+        }
+        case "history": {
+          if (rest[0] === "clear") {
+            clearHistory();
+            return push("info", "History deleted.");
+          }
+          if (!historyEnabled()) return push("info", "History is off (BRUTE_HISTORY=0).");
+          const q = rest.join(" ").trim();
+          if (!q) return push("error", "Usage: /history WORDS   or   /history clear");
+          push("info", formatHits(searchHistory(q, { limit: 8 })));
+          break;
+        }
+        case "do": {
+          const instruction = rest.join(" ").trim() || DEFAULT_DO_INSTRUCTION;
+          void readClipboard()
+            .then((clip) => {
+              if (!clip.trim()) return push("error", "Your clipboard is empty. Copy some text first.");
+              sendToAgent(`/do ${instruction} (${clip.length} chars from clipboard)`, buildDoMessage(instruction, clip));
+            })
+            .catch((e) => push("error", `Clipboard: ${(e as Error).message}`));
+          break;
+        }
+        case "usage":
+          setBudget(budgetStatus(cfg));
+          push("info", usageReport(cfg));
+          break;
+        case "theme": {
+          const n = rest[0]?.toLowerCase();
+          if (!n) {
+            push("info", THEME_NAMES.map((k) => `${k === themeName ? "▶" : " "} ${k.padEnd(6)} ${THEMES[k].label}`).join("\n") + "\nSwitch: /theme NAME");
+            break;
+          }
+          if (!setTheme(n)) return push("error", `Unknown theme "${n}". Options: ${THEME_NAMES.join(", ")}`);
+          updateSettings((st) => {
+            st.theme = n;
+          });
+          setThemeName(n);
+          // The log above is already painted in the old colours, so repaint everything from the top.
+          resetScreen();
+          push("banner", "");
+          push("info", `Theme: ${n}${currentTheme().skeuo ? " (skeuomorphic)" : ""}`);
+          break;
+        }
+        case "speak": {
+          const on = rest[0] === "on" ? true : rest[0] === "off" ? false : !speakRef.current;
+          speakRef.current = on;
+          updateSettings((st) => {
+            st.speak = on;
+          });
+          push("info", on ? "Replies will be read aloud on this computer." : "Speech off.");
+          break;
+        }
+        case "telegram": {
+          const tg = engine.telegram;
+          if (!tg) return push("info", "Telegram isn't set up. Create a bot with @BotFather, put its token in .env as TELEGRAM_BOT_TOKEN, restart, then run /telegram pair.");
+          if (!engine.owner) return push("info", "The background daemon owns the remote apps right now. Run \"npm run stop\" first.");
+          if (rest[0] === "unpair") {
+            tg.unpair();
+            return push("info", "Telegram unpaired. Nobody can command BRUTE from there until you pair again.");
+          }
+          if (rest[0] === "pair") {
+            const code = tg.beginPairing();
+            return push("info", `Open Telegram, find your bot${tg.username ? ` @${tg.username}` : ""} and send:  /pair ${code}\nThe code works for 10 minutes. Then turn remote control on with /remote on.`);
+          }
+          push("info", engine.statusLines().join("\n") + (tg.paired ? "" : "\nNot paired yet. Run /telegram pair."));
+          break;
+        }
         case "exit":
         case "quit":
           exit();
@@ -412,7 +553,7 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
           push("error", `Unknown command /${name}. Try /help.`);
       }
     },
-    [addPermission, agent, engine, exit, host, push, wa],
+    [addPermission, agent, cfg, engine, exit, host, push, resetScreen, sendToAgent, themeName, wa],
   );
 
   const onSubmit = useCallback(
@@ -421,14 +562,15 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
       setValue("");
       if (!t || busy) return;
       if (t.startsWith("/")) return runCommand(t);
-      push("user", t);
-      setBusy(true);
-      engine.queue
-        .run("terminal", (signal) => agent.send(t, { signal }))
-        .catch((e) => push("error", (e as Error).message))
-        .finally(() => setBusy(false));
+      // A file or folder dragged into the window pastes its path: let BRUTE read it.
+      const dropped = parseDropped(t);
+      if (dropped) {
+        const names = dropped.paths.map((x) => x.split(/[\\/]/).pop()).join(", ");
+        return sendToAgent(`📎 ${names}${dropped.rest ? "  " + dropped.rest : ""}`, buildDropMessage(dropped));
+      }
+      sendToAgent(t, t);
     },
-    [agent, busy, engine, push, runCommand],
+    [busy, runCommand, sendToAgent],
   );
 
   const qrWidth = qr ? Math.min(cols - 2, qr.columns + 6) : 0;
@@ -477,7 +619,7 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
             <Text color={C.paper}> once  </Text>
             <Cap label="A" bg={C.yellow} edge={C.yellowDark} />
             <Text color={C.paper}> session  </Text>
-            {pending.req.explicit ? null : (
+            {pending.req.explicit || pending.req.tool === "propose_plan" ? null : (
               <>
                 <Cap label="P" bg={C.blue} edge={C.blueDark} fg={C.paper} />
                 <Text color={C.paper}> always (saved)  </Text>
@@ -511,7 +653,24 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
         <Cap label={`REMOTE ${remoteOn ? "on" : "off"}`} bg={remoteOn ? C.blue : C.dim} edge={C.black} fg={C.paper} />
         <Text> </Text>
         <Cap label={`JOBS ${jobCount}`} bg={C.paper} edge={C.dim} />
-        <Text color={C.dim}>  {cfg.model}{cfg.yolo ? "  " : ""}</Text>
+        {budget.level === "none" && budget.used === 0 ? null : (
+          <>
+            <Text> </Text>
+            <Cap
+              label={budget.budget ? `TOK ${budget.pct}%` : `TOK ${compactNumber(budget.used)}`}
+              bg={budget.level === "over" ? C.red : budget.level === "warn" ? C.yellow : C.paper}
+              edge={budget.level === "over" ? C.redDark : budget.level === "warn" ? C.yellowDark : C.dim}
+              fg={budget.level === "over" ? C.paper : C.black}
+            />
+          </>
+        )}
+        {tgState ? (
+          <>
+            <Text> </Text>
+            <Cap label={`TG ${tgState}`} bg={tgState === "on" ? C.green : C.dim} edge={tgState === "on" ? C.greenDark : C.black} fg={C.paper} />
+          </>
+        ) : null}
+        <Text color={C.dim}>  {model}{cfg.yolo ? "  " : ""}</Text>
         {cfg.yolo ? <Cap label="YOLO" bg={C.red} edge={C.redDark} fg={C.paper} /> : null}
       </Box>
     </Box>

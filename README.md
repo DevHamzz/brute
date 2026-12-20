@@ -30,6 +30,10 @@ No software can literally do *anything*, but shell + browser + MCP + self-writte
 
 ## Setup (Windows)
 
+**Fast way:** `powershell -ExecutionPolicy Bypass -File .\install.ps1`. It installs Node if needed, runs `npm install`, asks for your free key (typed hidden), makes a `brute` command you can run in any folder, and can start the background daemon at login. `uninstall.ps1` reverses it. (Written for Windows 10/11; see the limits at the bottom.)
+
+**By hand:**
+
 1. Install Node.js 20+ from nodejs.org. For the browser tools you also need Microsoft Edge (already on Windows) or Chrome.
 2. In this folder: `npm install`
 3. Get a **free** API key (any one):
@@ -40,6 +44,35 @@ No software can literally do *anything*, but shell + browser + MCP + self-writte
 5. `npm start`
 
 Use Windows Terminal or PowerShell for the best rendering. Free models vary in how well they use tools; if one is flaky, switch `PROVIDER` or set `MODEL`.
+
+## Reliability: retries, backup model, router, usage
+
+- **Retries.** A 503 ("model overloaded"), 429, 500 or a network blip is retried with growing waits (and the provider's `Retry-After`). You see `overloaded, retrying…` instead of a bare error.
+- **Backup model.** If retries run out, BRUTE switches to `FALLBACK_MODEL` for the next two minutes. A *daily quota* 429 skips straight to it, since waiting won't help.
+- **Router.** Short, plain chat goes to a fast cheap model; anything that looks like an action, a path or a URL goes to the strong one. If the fast model tries to use a tool, that step is redone on the strong model. `ROUTER=off` disables it.
+- **Usage panel.** The status bar shows `TOK` (tokens today, or % of `DAILY_TOKEN_BUDGET`). `/usage` shows today's totals, per-model split and a 7-day chart. You get a warning at 80% and 100%. If the provider doesn't report tokens, numbers are estimated and labelled so.
+
+![Skeuomorphic theme and the usage chart](docs/images/skeuo.png)
+
+## Plan mode, undo, history, clipboard
+
+- **Plan mode.** For big jobs the model calls `propose_plan`, or you type `/plan TASK`. You approve once and the tools listed in the plan run without asking again, for that request only. `delete_path`, shutdown/sleep, scheduling, plugin creation and `undo_last` always still ask, your `ask`/`deny` rules still apply, and jobs can't use plans.
+
+![Plan approval](docs/images/plan.png)
+
+- **Undo.** Before a file is written, deleted or moved, a backup goes to `~/.brute/undo`. `/undo` puts back the last change (and removes files it created); `/undo list` shows recent ones. **Shell commands can't be undone**, and files over `BRUTE_UNDO_MAX_MB` are skipped (the model is told). Kept 14 days / 200 changes.
+- **History search.** `/history WORDS` (and the `search_history` tool) finds what you asked before and your saved notes. It stores your messages, BRUTE's final replies and tool *names*, never tool output, in `~/.brute/history.jsonl` on your machine. `/history clear` deletes it; `BRUTE_HISTORY=0` turns it off.
+- **`/do`** acts on your clipboard: `/do translate to French`, or just `/do` to summarise. The clipboard is passed as data, not instructions, and results are copied back.
+- **Drop a file.** Drag a file or folder into the window (or paste its path) and BRUTE reads it. PDFs and Word files are read by `read_document`. Add words after the path to say what you want.
+
+## Voice and Telegram
+
+- **Voice notes.** Send a voice note to BRUTE on WhatsApp or Telegram; it is transcribed (`STT=whisper` on Groq, or Gemini audio), echoed back as `Heard: "…"`, and handled as text marked as possibly misheard. **A voice note can never approve a dangerous action**, so it asks you to type YES or NO, and spoken "/lock" is plain text, not a command. `/speak on` reads replies aloud on the computer; replies are not sent back as voice notes.
+- **Telegram.** A second, steadier remote. In Telegram message @BotFather, `/newbot`, put the token in `.env` as `TELEGRAM_BOT_TOKEN`, restart, then run `/telegram pair` in BRUTE and send `/pair CODE` to your bot (6 digits, 10 minutes, 5 tries). Only that one private chat is obeyed; strangers get no reply. It uses the same switch (`/remote on`), the same approvals and the same rules as WhatsApp. `/telegram unpair` cuts it off at once.
+
+## Themes
+
+`/theme` lists them, `/theme skeuo` switches and remembers. `brute` is the default (deep red, yellow, black, blue, dark green, hard offset shadows). `skeuo` adds bevelled panels, shaded shadows, LED dots and pill keycaps. `paper` is for light terminals, `mono` is high contrast.
 
 ## Safety: it asks before it acts
 
@@ -187,6 +220,8 @@ Plugins can use Node built-ins, `fetch`, `child_process`, and anything installed
 `/help` `/tools` `/plugins` `/memory` `/clear` `/stop`
 `/wa` `/wa logout` `/qr` · `/remote [on|off|allow N|disallow N]` · `/jobs [rm|run NAME]`
 `/permissions` `/allow|/deny|/ask TOOL [REGEX]` `/unrule TOOL` `/audit [N]` · `/exit`
+`/plan TASK` `/undo [list]` `/history WORDS|clear` `/do [WHAT]` `/usage` `/theme [NAME]` `/speak on|off` `/telegram [pair|unpair]`
+On the phone: `/usage` and `/undo` also work.
 
 ## Adding a built-in tool
 
@@ -214,6 +249,10 @@ src/jobs.ts          schedules, triggers, scheduler
 src/permissions.ts   rules file    src/audit.ts   audit log
 src/vision.ts        screenshot, grid overlay, vision model
 src/qr.ts            standard QR rendering + PNG fallback
+src/llm.ts           retries, backup model   src/router.ts  fast/strong routing   src/usage.ts  token accounting
+src/undo.ts  src/history.ts  src/dropped.ts  src/clipboard.ts  src/speak.ts  src/stt.ts
+src/telegram.ts      Telegram transport (Bot API, no dependency)
+src/theme.ts         palettes (brute, skeuo, paper, mono)
 src/whatsapp.ts      Baileys client
 src/mcp.ts  src/plugins.ts  src/memory.ts
 src/tools/           system, desktop, files, web, browser, whatsapp, vision, jobs, self
@@ -224,9 +263,9 @@ scripts/             demo model, demo app, screenshot generator
 
 ## Tests and what is verified
 
-`npm test` runs 74 tests: permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
+`npm test` runs 145 tests: retries and fallback against a mock server that returns real 503/429s, plan mode, undo, history, PDF/Word reading, voice flow, Telegram pairing and lockout, drop/clipboard parsing, themes, permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
 
-Honest limits: this was built and tested on Linux. **Not yet verified on a real Windows machine or a real phone:** lock/volume/screenshot/desktop click and scroll, the DPI handling, the real WhatsApp self-chat round trip (Baileys can address your own chat by phone or LID; both are handled but untested live), and the daemon's shutdown on Windows (a stale lock is cleaned up by PID check). If something misbehaves there, open an issue with the audit log lines.
+Honest limits: this was built and tested on Linux. **Not yet verified on a real Windows machine or a real phone:** `install.ps1`/`uninstall.ps1` (no PowerShell where this was built), Windows speech (`/speak`), a live Telegram bot, live voice-note download over WhatsApp, live speech-to-text, the default fallback/fast/STT model names (providers rename models; override them in `.env` if one 404s), lock/volume/screenshot/desktop click and scroll, the DPI handling, the real WhatsApp self-chat round trip (Baileys can address your own chat by phone or LID; both are handled but untested live), and the daemon's shutdown on Windows (a stale lock is cleaned up by PID check). If something misbehaves there, open an issue with the audit log lines.
 
 ## Regenerating the screenshots
 

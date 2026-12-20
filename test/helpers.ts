@@ -16,15 +16,21 @@ export function isolateHome(): string {
 
 /** Wipe persisted state between tests (permissions, audit, settings, jobs, memory). */
 export function resetState(home: string) {
-  for (const f of ["permissions.json", "audit.jsonl", "settings.json", "jobs.json", "memory.md", "engine.lock"]) {
+  for (const f of ["permissions.json", "audit.jsonl", "settings.json", "jobs.json", "memory.md", "engine.lock", "usage.json", "history.jsonl", "history.jsonl.1", "undo/journal.json"]) {
     const p = join(home, ".brute", f);
     if (existsSync(p)) rmSync(p);
   }
+  rmSync(join(home, ".brute", "undo"), { recursive: true, force: true });
 }
 
 export interface Reply {
   content?: string;
   tool_calls?: { name: string; args: unknown }[];
+  /** Respond with an HTTP error instead of a completion. */
+  status?: number;
+  headers?: Record<string, string>;
+  errorMessage?: string;
+  usage?: { prompt_tokens: number; completion_tokens: number };
 }
 
 export interface MockLlm {
@@ -45,6 +51,13 @@ export async function mockLlm(handler: (body: any, n: number) => Reply | Promise
       requests.push(body);
       const r = await handler(body, n);
       if (delayMs) await new Promise((ok) => setTimeout(ok, delayMs));
+      if (r.status) {
+        res.statusCode = r.status;
+        for (const [k, v] of Object.entries(r.headers ?? {})) res.setHeader(k, v);
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ error: { message: r.errorMessage ?? `HTTP ${r.status}`, code: r.status } }));
+        return;
+      }
       const message = {
         role: "assistant",
         content: r.content ?? null,
@@ -59,7 +72,7 @@ export async function mockLlm(handler: (body: any, n: number) => Reply | Promise
           : {}),
       };
       res.setHeader("content-type", "application/json");
-      res.end(JSON.stringify({ id: "x", object: "chat.completion", created: 0, model: "m", choices: [{ index: 0, finish_reason: "stop", message }] }));
+      res.end(JSON.stringify({ id: "x", object: "chat.completion", created: 0, model: body.model ?? "m", choices: [{ index: 0, finish_reason: "stop", message }], ...(r.usage ? { usage: { ...r.usage, total_tokens: r.usage.prompt_tokens + r.usage.completion_tokens } } : {}) }));
     });
   });
   await new Promise<void>((ok) => server.listen(0, "127.0.0.1", ok));
@@ -84,6 +97,11 @@ export function cfgFor(baseURL: string, over: Partial<Config> = {}): Config {
     visionModel: "",
     visionApiKey: "k",
     visionBaseURL: baseURL,
+    fallbackModel: "",
+    fastModel: "",
+    dailyTokenBudget: 0,
+    telegramToken: "",
+    stt: { kind: "off", model: "", apiKey: "k", baseURL },
     ...over,
   };
 }

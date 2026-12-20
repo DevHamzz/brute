@@ -1,6 +1,6 @@
 import React from "react";
 import { Text } from "ink";
-import { C } from "../theme.js";
+import { C, currentTheme } from "../theme.js";
 
 interface CapProps {
   label: string;
@@ -12,13 +12,14 @@ interface CapProps {
 
 /** A little physical keycap: rounded left, lit face, dark bevel on the right. */
 export function Cap({ label, bg, edge, fg = C.black }: CapProps) {
+  const pill = currentTheme().skeuo; // skeuomorphic skin: rounded pill keys
   return (
     <Text>
-      <Text color={bg}>▐</Text>
+      <Text color={bg}>{pill ? "◖" : "▐"}</Text>
       <Text backgroundColor={bg} color={fg} bold>
         {` ${label} `}
       </Text>
-      <Text color={edge}>▌</Text>
+      <Text color={pill ? bg : edge}>{pill ? "◗" : "▌"}</Text>
     </Text>
   );
 }

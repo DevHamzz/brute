@@ -35,6 +35,8 @@ export interface InboundMessage {
   ts: number;
   pushName?: string;
   chatName: string;
+  /** Set for voice notes (text is empty). */
+  voice?: { download(): Promise<{ buffer: Buffer; mime: string }>; seconds?: number };
 }
 
 const MAX_STORED = 1000;
@@ -51,7 +53,19 @@ const DOC_MIME: Record<string, string> = {
   ".mp3": "audio/mpeg",
 };
 
-function extractText(message: any): string {
+/** Disappearing-message and view-once chats wrap the real message one level down. */
+function unwrap(message: any): any {
+  let m = message;
+  for (let i = 0; i < 3 && m; i++) {
+    const inner = m.ephemeralMessage?.message ?? m.viewOnceMessage?.message ?? m.viewOnceMessageV2?.message ?? m.documentWithCaptionMessage?.message;
+    if (!inner) break;
+    m = inner;
+  }
+  return m;
+}
+
+function extractText(raw: any): string {
+  const message = unwrap(raw);
   if (!message) return "";
   const caption =
     message.conversation ||
@@ -207,15 +221,26 @@ export class WhatsApp extends EventEmitter {
     if (this.msgs.length > MAX_STORED) this.msgs.splice(0, this.msgs.length - MAX_STORED);
     if (announce && !fromMe) this.emit("message", wam);
     if (live) {
+      const audio = unwrap(m.message)?.audioMessage;
       const inbound: InboundMessage = {
         id,
         jid,
         fromMe,
         isGroup: jid.endsWith("@g.us"),
-        text,
+        text: audio ? "" : text,
         ts,
         pushName: m.pushName ?? undefined,
         chatName: wam.chatName,
+        voice: audio
+          ? {
+              seconds: Number(audio.seconds) || undefined,
+              download: async () => {
+                if (Number(audio.fileLength) > 20 * 1024 * 1024) throw new Error("that voice note is too large (over 20 MB)");
+                const buffer = (await baileys.downloadMediaMessage(m, "buffer", {}, { logger: pino({ level: "silent" }) as any, reuploadRequest: this.sock!.updateMediaMessage })) as Buffer;
+                return { buffer, mime: String(audio.mimetype ?? "audio/ogg") };
+              },
+            }
+          : undefined,
       };
       this.emit("inbound", inbound);
     }

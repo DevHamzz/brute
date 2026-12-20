@@ -31,6 +31,8 @@ export interface Tool {
   };
   /** Dangerous tools ask for confirmation before they run (unless a permission rule says otherwise). */
   dangerous?: boolean;
+  /** Files this call will change; they are backed up first so /undo can restore them. */
+  touches?: (args: any) => string[];
   /** Human-readable one-liner shown in the confirmation prompt. */
   describe?: (args: any) => string;
   run: (args: any, ctx: ToolContext) => Promise<string | ToolOutput>;

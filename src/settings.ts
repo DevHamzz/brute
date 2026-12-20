@@ -8,6 +8,12 @@ export interface Settings {
     /** Extra phone numbers (digits only, with country code) allowed to command BRUTE. Your own chat is always allowed when enabled. */
     allow: string[];
   };
+  /** Telegram: the one person (numeric user id) who has paired with the bot. Token lives in .env, never here. */
+  telegram: { ownerId?: number; ownerName?: string };
+  /** UI theme name. */
+  theme: string;
+  /** Read replies aloud on this computer. */
+  speak: boolean;
 }
 
 export const digitsOnly = (s: string) => s.replace(/\D/g, "");
@@ -18,9 +24,18 @@ export function getSettings(): Settings {
     const allow = Array.isArray(raw?.remote?.allow)
       ? raw.remote.allow.filter((x: unknown): x is string => typeof x === "string").map(digitsOnly).filter(Boolean)
       : [];
-    return { remote: { enabled: raw?.remote?.enabled === true, allow } };
+    const ownerId = Number(raw?.telegram?.ownerId);
+    return {
+      remote: { enabled: raw?.remote?.enabled === true, allow },
+      telegram: {
+        ownerId: Number.isSafeInteger(ownerId) && ownerId > 0 ? ownerId : undefined,
+        ownerName: typeof raw?.telegram?.ownerName === "string" ? raw.telegram.ownerName.slice(0, 80) : undefined,
+      },
+      theme: typeof raw?.theme === "string" ? raw.theme : "brute",
+      speak: raw?.speak === true,
+    };
   } catch {
-    return { remote: { enabled: false, allow: [] } };
+    return { remote: { enabled: false, allow: [] }, telegram: {}, theme: "brute", speak: false };
   }
 }
 
