@@ -15,6 +15,9 @@ import { readClipboard } from "../clipboard.js";
 import { buildDoMessage, buildDropMessage, DEFAULT_DO_INSTRUCTION, parseDropped } from "../dropped.js";
 import { clearHistory, formatHits, historyEnabled, searchHistory } from "../history.js";
 import { initProject, loadProject, trustProject, untrustProject } from "../project.js";
+import { recordUtterance } from "../mic.js";
+import { sttAvailable, transcribe } from "../stt.js";
+import { TalkSession, type TalkState } from "../talk.js";
 import { speak, speakable } from "../speak.js";
 import { describeEntry, listUndo, undoLast } from "../undo.js";
 import { budgetStatus, compactNumber, usageReport } from "../usage.js";
@@ -129,6 +132,7 @@ const HELP = [
   "  /doctor                     test keys, providers, WhatsApp, Telegram, voice, clipboard",
   "  /providers                  which AI providers are in use and how fast each is",
   "  /theme [name]               brute | skeuo | paper | mono",
+  "  /talk  /talk off            hands-free voice chat: you speak, BRUTE answers out loud (needs ffmpeg + STT)",
   "  /speak on|off               read replies aloud on this computer",
   "  /telegram [pair|unpair]     second phone remote (needs TELEGRAM_BOT_TOKEN)",
   "  /audit [N]  /stop  /tools  /plugins  /memory  /clear  /exit",
@@ -161,6 +165,9 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
   const [budget, setBudget] = useState(() => budgetStatus(cfg));
   const [tgState, setTgState] = useState<string>("");
   const speakRef = useRef(getSettings().speak);
+  const [talk, setTalk] = useState<TalkState | null>(null);
+  const talkRef = useRef<TalkSession | null>(null);
+  const busyRef = useRef(false);
   const lastReply = useRef("");
   // Text of the answer while it is still being written. Updates are batched so fast streams don't make the screen flicker.
   const [live, setLive] = useState("");
@@ -186,7 +193,11 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
   if (!agentRef.current) {
     agentRef.current = engine.createAgent("terminal", {
       stream: true,
-      confirm: (req) => new Promise<Decision>((resolve) => setPending({ req, resolve })),
+      confirm: (req) => {
+        // In a voice conversation, tell the user out loud that the screen needs them. They answer with the keyboard.
+        if (talkRef.current?.running) void speak(`I need your approval on the screen. ${req.summary.split("\n")[0]}`).catch(() => {});
+        return new Promise<Decision>((resolve) => setPending({ req, resolve }));
+      },
       emit: (e: AgentEvent) => {
         if (e.type === "stream") {
           if (e.reset) return clearLive();
@@ -354,22 +365,62 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
     setItems([]);
   }, [stdout]);
 
+  /** Run one request and return the final answer. Shared by typed requests and voice conversations. */
+  const askAgent = useCallback(
+    async (message: string): Promise<string> => {
+      busyRef.current = true;
+      setBusy(true);
+      try {
+        const reply = await engine.queue.run("terminal", (signal) => agent.send(message, { signal }));
+        setBudget(budgetStatus(cfg));
+        return reply;
+      } finally {
+        clearLive();
+        busyRef.current = false;
+        setBusy(false);
+      }
+    },
+    [agent, cfg, engine],
+  );
+
   const sendToAgent = useCallback(
     (shown: string, message: string) => {
       if (busy) return push("info", "Still working on the last request. /stop cancels it.");
       push("user", shown);
-      setBusy(true);
-      engine.queue
-        .run("terminal", (signal) => agent.send(message, { signal }))
+      askAgent(message)
         .then(() => {
-          setBudget(budgetStatus(cfg));
           if (speakRef.current && lastReply.current) void speak(speakable(lastReply.current)).catch(() => {});
         })
-        .catch((e) => push("error", (e as Error).message))
-        .finally(() => (clearLive(), setBusy(false)));
+        .catch((e) => push("error", (e as Error).message));
     },
-    [agent, busy, cfg, engine, push],
+    [askAgent, busy, push],
   );
+
+  const stopTalk = useCallback(() => talkRef.current?.stop(), []);
+
+  const startTalk = useCallback(() => {
+    if (talkRef.current?.running) return push("info", "Already listening. Say \"stop listening\" or type /talk off.");
+    if (!sttAvailable(cfg)) return push("error", "Voice conversation needs speech-to-text. Set STT=whisper (Groq) or STT=gemini with a key in .env, then restart. /doctor shows what's missing.");
+    const session = new TalkSession({
+      record: (signal) => recordUtterance({ signal }),
+      transcribe: (wav) => transcribe(cfg, wav, "audio/wav"),
+      ask: async (text) => {
+        // If you are typing a request at the same moment, let it finish first.
+        while (busyRef.current) await new Promise((r) => setTimeout(r, 300));
+        return askAgent(`[Voice conversation: the user is speaking out loud and will hear your answer read aloud. Their words were transcribed automatically and may contain mishearings, so if something risky is unclear, ask first. Answer in a few plain spoken sentences: no markdown, no lists, no code blocks.] ${text}`);
+      },
+      speak: (t) => speak(speakable(t, 900)),
+      onHeard: (t) => push("user", `🎤 ${t}`),
+      onState: (st, detail) => {
+        setTalk(st === "stopped" ? null : st);
+        if (st === "stopped") push("info", detail ? `Voice mode ended: ${detail}` : "Voice mode off. The microphone is closed.");
+        else if (detail) push("info", detail);
+      },
+    });
+    talkRef.current = session;
+    push("info", `Voice mode on. Speak after the MIC light shows LISTENING. Say "stop listening" or type /talk off to end it.\nEach sentence you say is sent to ${cfg.stt.kind === "gemini" ? "Google" : "your speech provider"} to be transcribed; nothing is saved. BRUTE can't hear you while it is talking.`);
+    void session.run().catch((e) => push("error", `Voice: ${(e as Error).message}`));
+  }, [askAgent, cfg, push]);
 
   const runCommand = useCallback(
     (cmd: string) => {
@@ -391,7 +442,17 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
           agent.reset();
           push("info", "Conversation memory wiped.");
           break;
+        case "talk": {
+          if (rest[0] === "off") {
+            if (!talkRef.current?.running) return push("info", "Voice mode isn't on.");
+            stopTalk();
+            break;
+          }
+          startTalk();
+          break;
+        }
         case "stop": {
+          stopTalk();
           const n = engine.queue.cancelAll();
           push("info", n ? "Stopping…" : "Nothing is running.");
           break;
@@ -634,13 +695,14 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
         }
         case "exit":
         case "quit":
+          stopTalk();
           exit();
           break;
         default:
           push("error", `Unknown command /${name}. Try /help.`);
       }
     },
-    [addPermission, agent, cfg, engine, exit, host, push, resetScreen, sendToAgent, themeName, wa],
+    [addPermission, agent, cfg, engine, exit, host, push, resetScreen, sendToAgent, startTalk, stopTalk, themeName, wa],
   );
 
   const onSubmit = useCallback(
@@ -755,6 +817,12 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
         <Text> </Text>
         <Cap label={`REMOTE ${remoteOn ? "on" : "off"}`} bg={remoteOn ? C.blue : C.dim} edge={C.black} fg={C.paper} />
         <Text> </Text>
+        {talk ? (
+          <>
+            <Cap label={`MIC ${talk}`} bg={talk === "listening" ? C.red : talk === "thinking" ? C.blue : C.green} edge={talk === "listening" ? C.redDark : talk === "thinking" ? C.blueDark : C.greenDark} fg={C.paper} />
+            <Text> </Text>
+          </>
+        ) : null}
         <Cap label={`JOBS ${jobCount}`} bg={C.paper} edge={C.dim} />
         {budget.level === "none" && budget.used === 0 ? null : (
           <>

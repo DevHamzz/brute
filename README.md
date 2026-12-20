@@ -79,6 +79,7 @@ Use Windows Terminal or PowerShell for the best rendering. Free models vary in h
 - **Research.** The `research` tool searches, opens several sites at once and hands BRUTE excerpts with their addresses, so answers can cite sources. `fetch_url` now reads pages the way a person would (headings, lists, PDFs) and pages through long ones. Web text is marked as data, never instructions, and BRUTE refuses to open `localhost`, your home network and cloud-metadata addresses from a web request, even through redirects (`BRUTE_ALLOW_LOCAL=1` lifts that).
 - **Project mode.** Put a `BRUTE.md` in a project folder (`/project init` makes a template) with the stack, commands and rules. BRUTE only reads it after you run `/project trust`, because a file from a repo you just cloned could try to give it orders. If the file changes, it has to be trusted again.
 - **Voice replies.** `/voice on` on the phone: when you send a voice note, BRUTE answers with the text and a voice note. It uses the computer's own voice (Windows speech, `espeak-ng` on Linux). With **ffmpeg** installed it is a real voice note; without it, a WAV file you tap to play.
+- **Talk to it (`/talk`).** Hands-free conversation on the laptop: you speak, BRUTE listens through the microphone, answers out loud, then listens again. Say "stop listening" or type `/talk off` to end it. It needs **ffmpeg** (`winget install Gyan.FFmpeg`) to reach the microphone and speech-to-text set up (`STT=whisper` with a Groq key, or `STT=gemini`). The `MIC` chip in the status bar shows when it is listening. Facts about how it behaves: the microphone is open only while voice mode is on; each sentence you say is sent to your speech provider (Groq or Google) to be transcribed and nothing is saved; BRUTE can't hear you while it is speaking (so you can't interrupt it mid-sentence); and voice can never approve an action: when something risky needs a yes, BRUTE says so out loud and waits for you to press the key. Set `BRUTE_MIC` to pick a particular microphone by name.
 - **Dashboard.** `/dashboard` opens a read-only status page (jobs, tokens, providers, recent actions) on this computer. `/dashboard lan` lets your phone open it on the same Wi-Fi. It has a secret link shown only in your terminal, can't change anything, and shows no job prompts or tool output. It's plain HTTP, so only use LAN mode on a network you trust.
 
 ![Dashboard](docs/images/dashboard.png)
@@ -233,7 +234,7 @@ Plugins can use Node built-ins, `fetch`, `child_process`, and anything installed
 `/help` `/tools` `/plugins` `/memory` `/clear` `/stop`
 `/wa` `/wa logout` `/qr` · `/remote [on|off|allow N|disallow N]` · `/jobs [rm|run NAME]`
 `/permissions` `/allow|/deny|/ask TOOL [REGEX]` `/unrule TOOL` `/audit [N]` · `/exit`
-`/plan TASK` `/undo [list]` `/history WORDS|clear` `/do [WHAT]` `/usage` `/providers` `/doctor` `/project [init|trust|untrust]` `/dashboard [on|lan|off]` `/theme [NAME]` `/speak on|off` `/telegram [pair|unpair]`
+`/plan TASK` `/undo [list]` `/history WORDS|clear` `/do [WHAT]` `/usage` `/providers` `/doctor` `/project [init|trust|untrust]` `/dashboard [on|lan|off]` `/theme [NAME]` `/talk [off]` `/speak on|off` `/telegram [pair|unpair]`
 On the phone: `/usage`, `/undo`, `/doctor` and `/voice on|off` also work.
 
 ## Adding a built-in tool
@@ -265,6 +266,7 @@ src/qr.ts            standard QR rendering + PNG fallback
 src/llm.ts           retries, backup model   src/router.ts  fast/strong routing   src/usage.ts  token accounting
 src/undo.ts  src/history.ts  src/dropped.ts  src/clipboard.ts  src/speak.ts  src/stt.ts
 src/doctor.ts  src/webread.ts  src/project.ts  src/tts.ts  src/dashboard.ts
+src/mic.ts  src/talk.ts   microphone capture + voice conversation loop
 src/telegram.ts      Telegram transport (Bot API, no dependency)
 src/theme.ts         palettes (brute, skeuo, paper, mono)
 src/whatsapp.ts      Baileys client
@@ -277,9 +279,9 @@ scripts/             demo model, demo app, screenshot generator
 
 ## Tests and what is verified
 
-`npm test` runs 194 tests: retries and fallback against a mock server that returns real 503/429s, plan mode, undo, history, PDF/Word reading, voice flow, Telegram pairing and lockout, drop/clipboard parsing, themes, permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
+`npm test` runs 208 tests: retries and fallback against a mock server that returns real 503/429s, plan mode, undo, history, PDF/Word reading, voice flow, Telegram pairing and lockout, drop/clipboard parsing, themes, permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
 
-Honest limits: this was built and tested on Linux. **Not yet verified on a real Windows machine or a real phone:** `install.ps1`/`uninstall.ps1` (no PowerShell where this was built), Windows speech (`/speak`), a live Telegram bot, live voice-note download over WhatsApp, live speech-to-text, the dashboard from a real phone, real voice-note playback (needs ffmpeg and a Windows/Linux speech engine), word-by-word streaming against a real provider (tested only with a fake streaming server), the default fallback/fast/STT model names (providers rename models; override them in `.env` if one 404s), lock/volume/screenshot/desktop click and scroll, the DPI handling, the real WhatsApp self-chat round trip (Baileys can address your own chat by phone or LID; both are handled but untested live), and the daemon's shutdown on Windows (a stale lock is cleaned up by PID check). If something misbehaves there, open an issue with the audit log lines.
+Honest limits: this was built and tested on Linux. **Not yet verified on a real Windows machine or a real phone:** `install.ps1`/`uninstall.ps1` (no PowerShell where this was built), Windows speech (`/speak`), a live Telegram bot, live voice-note download over WhatsApp, live speech-to-text, the dashboard from a real phone, /talk with a real microphone, real voice-note playback (needs ffmpeg and a Windows/Linux speech engine), word-by-word streaming against a real provider (tested only with a fake streaming server), the default fallback/fast/STT model names (providers rename models; override them in `.env` if one 404s), lock/volume/screenshot/desktop click and scroll, the DPI handling, the real WhatsApp self-chat round trip (Baileys can address your own chat by phone or LID; both are handled but untested live), and the daemon's shutdown on Windows (a stale lock is cleaned up by PID check). If something misbehaves there, open an issue with the audit log lines.
 
 ## Regenerating the screenshots
 

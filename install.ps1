@@ -93,6 +93,14 @@ if (($userPath -split ";") -notcontains $BinDir) {
 }
 Ok "Launcher: $BinDir\brute.cmd"
 
+# ---- 4b. ffmpeg (optional): needed for /talk (voice conversation) and for real voice-note replies ----
+if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+  if ((Get-Command winget -ErrorAction SilentlyContinue) -and (Ask "Install ffmpeg (needed for hands-free voice chat with /talk and voice-note replies)?" "n")) {
+    winget install --id Gyan.FFmpeg -e --accept-package-agreements --accept-source-agreements
+    Say "ffmpeg installed. Open a NEW terminal for it to be found."
+  }
+} else { Ok "ffmpeg found" }
+
 # ---- 5. Daemon at login ----
 $startup = [Environment]::GetFolderPath("Startup")
 $lnk = Join-Path $startup "BRUTE daemon.lnk"

@@ -147,6 +147,13 @@ export async function runDoctor(cfg: Config, d: DoctorDeps = {}): Promise<Check[
       : { name: "Voice notes", level: "skip", detail: "speech-to-text is off, so voice notes can't be understood", fix: "Set STT=whisper (Groq) or STT=gemini with a key." },
   );
 
+  const ffmpeg = await (d.hasCommand ?? defaultHasCommand)("ffmpeg").catch(() => false);
+  out.push(
+    ffmpeg && sttAvailable(cfg)
+      ? { name: "Voice chat (/talk)", level: "ok", detail: "ffmpeg found and speech-to-text is set up" }
+      : { name: "Voice chat (/talk)", level: "skip", detail: [ffmpeg ? "" : "ffmpeg isn't installed", sttAvailable(cfg) ? "" : "speech-to-text is off"].filter(Boolean).join(" and "), fix: [ffmpeg ? "" : (isWin ? "Install ffmpeg: winget install Gyan.FFmpeg (then open a new terminal)." : "Install ffmpeg."), sttAvailable(cfg) ? "" : "Set STT=whisper (Groq key) or STT=gemini in .env."].filter(Boolean).join(" ") },
+  );
+
   try {
     await (d.readClipboard ?? (await import("./clipboard.js")).readClipboard)();
     out.push({ name: "Clipboard", level: "ok", detail: "readable" });
