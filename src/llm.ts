@@ -11,6 +11,8 @@ export interface ChatCall {
   message: OpenAI.Chat.ChatCompletionMessage | undefined;
   /** The model that actually answered (may be the fallback). */
   model: string;
+  /** Set only when a backup provider answered, so the UI can say so. */
+  provider?: string;
 }
 
 export interface ChatContext {
@@ -55,34 +57,83 @@ const defaultSleep = (ms: number, signal?: AbortSignal) =>
     signal?.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
   });
 
+interface Endpoint {
+  id: string;
+  label: string;
+  client: OpenAI;
+  model: string;
+  /** The main provider also has a fallback model and honours the router's model choice. */
+  main: boolean;
+  /** Provider cooled off until this time (it failed completely). */
+  downUntil: number;
+  /** Fallback model in use until this time (main provider only). */
+  brokenUntil: number;
+  /** Moving average of response time in ms (0 = not measured yet). */
+  ewma: number;
+}
+
+const COOLDOWN_MS = 120_000;
+
+/** Which failures another provider could avoid. A bad key or unknown model on one provider says nothing about the next. */
+export function canFailOver(e: unknown): boolean {
+  const s = statusOf(e);
+  return s === undefined || RETRYABLE.has(s) || s === 401 || s === 403 || s === 404 || isQuotaExhausted(e);
+}
+
 /**
- * The model client: retries transient failures with backoff, then falls back to a second model, and keeps token
- * accounting. After the main model fails completely, calls go straight to the fallback for a couple of minutes so
- * every step doesn't pay the full retry wait again.
+ * The model client: retries transient failures with backoff, falls back to a second model, then to other providers
+ * (Groq, Gemini, OpenRouter...) when one is down, slow or out of quota. A provider that fails completely is skipped for
+ * two minutes. A request that gets no answer within BRUTE_TIMEOUT_MS counts as "not responding". Keeps token accounting.
  */
 export class Llm {
-  private client: OpenAI;
-  private brokenUntil = 0;
+  private eps: Endpoint[];
   constructor(
     private cfg: Config,
     private deps: { sleep?: (ms: number, signal?: AbortSignal) => Promise<void>; now?: () => number } = {},
   ) {
-    this.client = new OpenAI({ apiKey: cfg.apiKey, baseURL: cfg.baseURL, maxRetries: 0 });
+    const mk = (id: string, label: string, apiKey: string, baseURL: string, model: string, main: boolean): Endpoint => ({
+      id,
+      label,
+      client: new OpenAI({ apiKey, baseURL, maxRetries: 0 }),
+      model,
+      main,
+      downUntil: 0,
+      brokenUntil: 0,
+      ewma: 0,
+    });
+    this.eps = [mk(cfg.provider, cfg.providerLabel, cfg.apiKey, cfg.baseURL, cfg.model, true)];
+    for (const b of cfg.backups ?? []) this.eps.push(mk(b.id, b.label, b.apiKey, b.baseURL, b.model, false));
   }
 
   private now() {
     return this.deps.now ? this.deps.now() : Date.now();
   }
 
-  private async attempt(model: string, p: ChatParams, ctx: ChatContext, tries: number): Promise<ChatCall> {
+  /** Providers in the order to try: healthy first (fastest first if asked), cooling-off ones last as a last resort. */
+  order(): Endpoint[] {
+    const t = this.now();
+    const healthy = this.eps.filter((e) => e.downUntil <= t);
+    const cooling = this.eps.filter((e) => e.downUntil > t);
+    if (this.cfg.strategy === "fastest") healthy.sort((a, b) => a.ewma - b.ewma); // unmeasured (0) get tried first, once
+    return [...healthy, ...cooling];
+  }
+
+  /** For tests and /status: how each provider is doing. */
+  health() {
+    const t = this.now();
+    return this.eps.map((e) => ({ id: e.id, label: e.label, ok: e.downUntil <= t, ms: Math.round(e.ewma) }));
+  }
+
+  private async attempt(ep: Endpoint, model: string, p: ChatParams, ctx: ChatContext, tries: number): Promise<ChatCall> {
     const baseMs = Number(process.env.BRUTE_RETRY_BASE_MS) || 1500;
-    const label = this.cfg.providerLabel;
+    const timeout = Number(process.env.BRUTE_TIMEOUT_MS) || 45_000;
+    const label = ep.label;
     let lastErr: unknown;
     for (let i = 0; i < tries; i++) {
       try {
-        const res = await this.client.chat.completions.create(
+        const res = await ep.client.chat.completions.create(
           { model, messages: p.messages, ...(p.tools?.length ? { tools: p.tools, tool_choice: "auto" as const } : {}) },
-          { signal: ctx.signal },
+          { signal: ctx.signal, timeout },
         );
         const u = res.usage;
         if (u) recordUsage(model, u.prompt_tokens ?? 0, u.completion_tokens ?? 0);
@@ -90,7 +141,7 @@ export class Llm {
           const chars = JSON.stringify(p.messages).length;
           recordUsage(model, chars / 4, (res.choices[0]?.message?.content?.length ?? 0) / 4, true);
         }
-        return { message: res.choices[0]?.message, model };
+        return { message: res.choices[0]?.message, model, ...(ep.main ? {} : { provider: ep.label }) };
       } catch (e) {
         lastErr = e;
         if (!isRetryable(e, ctx.signal) || isQuotaExhausted(e) || i === tries - 1) throw e;
@@ -105,24 +156,48 @@ export class Llm {
     throw lastErr;
   }
 
-  async chat(p: ChatParams, ctx: ChatContext = {}): Promise<ChatCall> {
-    const wanted = ctx.model ?? this.cfg.model;
-    const tries = 1 + Math.max(0, Number(process.env.BRUTE_RETRIES ?? 3));
-    const fallback = this.cfg.fallbackModel;
-    const useFallbackFirst = !!fallback && this.now() < this.brokenUntil && wanted !== fallback;
-    if (useFallbackFirst) return this.attempt(fallback, p, ctx, 2);
-
+  /** One provider: retries, then (main provider only) the fallback model. */
+  private async onEndpoint(ep: Endpoint, p: ChatParams, ctx: ChatContext, tries: number): Promise<ChatCall> {
+    const wanted = ep.main ? ctx.model ?? this.cfg.model : ep.model;
+    const fallback = ep.main ? this.cfg.fallbackModel : "";
+    if (fallback && this.now() < ep.brokenUntil && wanted !== fallback) return this.attempt(ep, fallback, p, ctx, 2);
     try {
-      return await this.attempt(wanted, p, ctx, tries);
+      return await this.attempt(ep, wanted, p, ctx, tries);
     } catch (e) {
       if (ctx.signal?.aborted || !fallback || fallback === wanted) throw e;
-      // Only fail over for problems a different model could avoid.
-      const s = statusOf(e);
-      const failover = s === undefined || RETRYABLE.has(s) || s === 404 || isQuotaExhausted(e);
-      if (!failover) throw e;
-      ctx.notice?.(`${this.cfg.providerLabel} keeps failing on ${wanted}. Switching to ${fallback} for now.`);
-      this.brokenUntil = this.now() + 120_000;
-      return this.attempt(fallback, p, ctx, 2);
+      if (!canFailOver(e) || statusOf(e) === 401 || statusOf(e) === 403) throw e; // a bad key won't be fixed by another model
+      ctx.notice?.(`${ep.label} keeps failing on ${wanted}. Switching to ${fallback} for now.`);
+      ep.brokenUntil = this.now() + COOLDOWN_MS;
+      return this.attempt(ep, fallback, p, ctx, 2);
     }
+  }
+
+  async chat(p: ChatParams, ctx: ChatContext = {}): Promise<ChatCall> {
+    const tries = 1 + Math.max(0, Number(process.env.BRUTE_RETRIES ?? 3));
+    const order = this.order();
+    let firstErr: unknown;
+    for (let i = 0; i < order.length; i++) {
+      const ep = order[i];
+      const last = i === order.length - 1;
+      const t0 = this.now();
+      try {
+        // With somewhere else to go, don't sit through a long retry ladder on a provider that is struggling.
+        const r = await this.onEndpoint(ep, p, ctx, last ? tries : Math.min(tries, 2));
+        const ms = this.now() - t0;
+        ep.ewma = ep.ewma ? ep.ewma * 0.6 + ms * 0.4 : ms;
+        ep.downUntil = 0;
+        return r;
+      } catch (e) {
+        if (ctx.signal?.aborted) throw e;
+        if (!canFailOver(e)) throw e;
+        firstErr ??= e;
+        ep.downUntil = this.now() + COOLDOWN_MS;
+        if (last) throw firstErr;
+        const s = statusOf(e);
+        const why = s === 401 || s === 403 ? "rejected the API key" : s === 429 ? "is rate limited" : s === undefined ? "isn't responding" : `failed (${s})`;
+        ctx.notice?.(`${ep.label} ${why}. Switching to ${order[i + 1].label}…`);
+      }
+    }
+    throw firstErr;
   }
 }

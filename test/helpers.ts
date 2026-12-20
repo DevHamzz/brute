@@ -86,6 +86,8 @@ export async function mockLlm(handler: (body: any, n: number) => Reply | Promise
 
 export function cfgFor(baseURL: string, over: Partial<Config> = {}): Config {
   return {
+    backups: [],
+    strategy: "failover",
     provider: "mock",
     providerLabel: "Mock",
     apiKey: "k",

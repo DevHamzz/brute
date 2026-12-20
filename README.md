@@ -49,6 +49,7 @@ Use Windows Terminal or PowerShell for the best rendering. Free models vary in h
 
 - **Retries.** A 503 ("model overloaded"), 429, 500 or a network blip is retried with growing waits (and the provider's `Retry-After`). You see `overloaded, retrying…` instead of a bare error.
 - **Backup model.** If retries run out, BRUTE switches to `FALLBACK_MODEL` for the next two minutes. A *daily quota* 429 skips straight to it, since waiting won't help.
+- **Several providers.** Put a key for each extra provider in `.env` (`GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, plus the usual `PROVIDER`/`API_KEY` for the main one). If the main provider is down, slow, rate limited, out of quota or rejects the key, BRUTE tells you and switches to the next, skips the failed one for two minutes, then tries it again. No answer within `BRUTE_TIMEOUT_MS` (45s) counts as "not responding". `PROVIDER_STRATEGY=fastest` prefers whichever provider has been answering fastest lately. `/providers` shows who is in use. Bad requests (400) never fail over, since another provider wouldn't fix them.
 - **Router.** Short, plain chat goes to a fast cheap model; anything that looks like an action, a path or a URL goes to the strong one. If the fast model tries to use a tool, that step is redone on the strong model. `ROUTER=off` disables it.
 - **Usage panel.** The status bar shows `TOK` (tokens today, or % of `DAILY_TOKEN_BUDGET`). `/usage` shows today's totals, per-model split and a 7-day chart. You get a warning at 80% and 100%. If the provider doesn't report tokens, numbers are estimated and labelled so.
 
@@ -220,7 +221,7 @@ Plugins can use Node built-ins, `fetch`, `child_process`, and anything installed
 `/help` `/tools` `/plugins` `/memory` `/clear` `/stop`
 `/wa` `/wa logout` `/qr` · `/remote [on|off|allow N|disallow N]` · `/jobs [rm|run NAME]`
 `/permissions` `/allow|/deny|/ask TOOL [REGEX]` `/unrule TOOL` `/audit [N]` · `/exit`
-`/plan TASK` `/undo [list]` `/history WORDS|clear` `/do [WHAT]` `/usage` `/theme [NAME]` `/speak on|off` `/telegram [pair|unpair]`
+`/plan TASK` `/undo [list]` `/history WORDS|clear` `/do [WHAT]` `/usage` `/providers` `/theme [NAME]` `/speak on|off` `/telegram [pair|unpair]`
 On the phone: `/usage` and `/undo` also work.
 
 ## Adding a built-in tool
@@ -263,7 +264,7 @@ scripts/             demo model, demo app, screenshot generator
 
 ## Tests and what is verified
 
-`npm test` runs 145 tests: retries and fallback against a mock server that returns real 503/429s, plan mode, undo, history, PDF/Word reading, voice flow, Telegram pairing and lockout, drop/clipboard parsing, themes, permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
+`npm test` runs 158 tests: retries and fallback against a mock server that returns real 503/429s, plan mode, undo, history, PDF/Word reading, voice flow, Telegram pairing and lockout, drop/clipboard parsing, themes, permission rules, audit redaction, schedule parsing and the scheduler, the whole phone-control flow against a fake WhatsApp, the agent loop against a mock LLM server, the vision pipeline, and the QR code (decoded back with a real QR decoder, both as ANSI output and from the live TUI screen).
 
 Honest limits: this was built and tested on Linux. **Not yet verified on a real Windows machine or a real phone:** `install.ps1`/`uninstall.ps1` (no PowerShell where this was built), Windows speech (`/speak`), a live Telegram bot, live voice-note download over WhatsApp, live speech-to-text, the default fallback/fast/STT model names (providers rename models; override them in `.env` if one 404s), lock/volume/screenshot/desktop click and scroll, the DPI handling, the real WhatsApp self-chat round trip (Baileys can address your own chat by phone or LID; both are handled but untested live), and the daemon's shutdown on Windows (a stale lock is cleaned up by PID check). If something misbehaves there, open an issue with the audit log lines.
 

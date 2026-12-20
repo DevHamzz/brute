@@ -141,6 +141,10 @@ function safeDescribe(tool: Tool, args: unknown): string {
 
 export class Agent {
   private llm: Llm;
+  /** Which providers are in use and how fast each has been answering. */
+  providerHealth() {
+    return this.llm.health();
+  }
   private messages: Msg[] = [];
   private always = new Set<string>();
   /** Tool names/globs an approved plan pre-approves, for the current request only. */
@@ -339,12 +343,12 @@ export class Agent {
         const notice = (t: string) => this.o.emit({ type: "info", text: t });
         const route = routeModel({ strong: this.o.cfg.model, fast: this.o.cfg.fastModel, firstStepText: step === 0 ? userText : undefined, escalated });
         let call = await this.llm.chat({ messages: this.messages, tools: toolDefs }, { signal, notice, model: route.model });
-        if (route.routed && call.message?.tool_calls?.length) {
+        if (route.routed && call.model === route.model && call.message?.tool_calls?.length) {
           // The small model wanted a tool, so this was not a simple chat after all: redo the step properly.
           escalated = true;
           call = await this.llm.chat({ messages: this.messages, tools: toolDefs }, { signal, notice, model: this.o.cfg.model });
-          this.o.emit({ type: "model", model: call.model, routed: false });
-        } else this.o.emit({ type: "model", model: call.model, routed: route.routed });
+          this.o.emit({ type: "model", model: call.provider ? `${call.provider} · ${call.model}` : call.model, routed: false });
+        } else this.o.emit({ type: "model", model: call.provider ? `${call.provider} · ${call.model}` : call.model, routed: route.routed && call.model === route.model });
         msg = call.message;
         this.checkBudget();
       } catch (e) {

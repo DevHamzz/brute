@@ -123,6 +123,7 @@ const HELP = [
   "  /do [WHAT TO DO]            act on whatever is in your clipboard (default: summarise)",
   "  (drag a file or folder into the window to have BRUTE read it)",
   "  /usage                      tokens used today, 7-day chart, free-limit warning",
+  "  /providers                  which AI providers are in use and how fast each is",
   "  /theme [name]               brute | skeuo | paper | mono",
   "  /speak on|off               read replies aloud on this computer",
   "  /telegram [pair|unpair]     second phone remote (needs TELEGRAM_BOT_TOKEN)",
@@ -503,6 +504,16 @@ export function App({ cfg, wa, host, engine }: { cfg: Config; wa: WhatsApp; host
         case "usage":
           setBudget(budgetStatus(cfg));
           push("info", usageReport(cfg));
+          break;
+        case "providers": {
+          const h = agent.providerHealth();
+          push(
+            "info",
+            [
+              `Strategy: ${cfg.strategy}${h.length < 2 ? "   (no backup providers: add OPENROUTER_API_KEY / GEMINI_API_KEY / GROQ_API_KEY to .env)" : ""}`,
+              ...h.map((x, i) => `${i === 0 ? "main  " : "backup"} ${x.label.padEnd(11)} ${x.ok ? "ready" : "cooling off after failures"}${x.ms ? `   ~${(x.ms / 1000).toFixed(1)}s per answer` : ""}`),
+            ].join("\n"),
+          );
           break;
         case "theme": {
           const n = rest[0]?.toLowerCase();

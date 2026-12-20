@@ -53,7 +53,20 @@ const PRESETS: Record<string, Preset> = {
   },
 };
 
+/** Another provider BRUTE can switch to when the main one is down, slow or out of quota. */
+export interface Backup {
+  id: string;
+  label: string;
+  apiKey: string;
+  baseURL: string;
+  model: string;
+}
+
 export interface Config {
+  /** Providers to fail over to, in order. Empty = no failover. */
+  backups: Backup[];
+  /** failover: keep the main provider first. fastest: prefer whichever has been answering fastest lately. */
+  strategy: "failover" | "fastest";
   provider: string;
   providerLabel: string;
   apiKey: string;
@@ -80,6 +93,28 @@ export interface Config {
 
 const offValue = (v: string | undefined) => (v ?? "").trim().toLowerCase() === "off";
 
+/** Backups come from BACKUP_PROVIDERS (comma list, or "off"); if unset, every other provider that has a key is used. */
+function loadBackups(primary: string): Backup[] {
+  const raw = (process.env.BACKUP_PROVIDERS ?? "").trim().toLowerCase();
+  if (raw === "off" || raw === "none") return [];
+  const ids = raw ? raw.split(/[\s,]+/).filter(Boolean) : ["groq", "gemini", "openrouter"];
+  const out: Backup[] = [];
+  for (const id of ids) {
+    const preset = PRESETS[id];
+    if (!preset || id === primary || out.some((b) => b.id === id)) continue;
+    const key = (process.env[`${id.toUpperCase()}_API_KEY`] ?? "").trim();
+    if (!key) continue;
+    out.push({
+      id,
+      label: preset.label,
+      apiKey: key,
+      baseURL: process.env[`${id.toUpperCase()}_BASE_URL`] ?? preset.baseURL,
+      model: process.env[`${id.toUpperCase()}_MODEL`] ?? preset.model,
+    });
+  }
+  return out;
+}
+
 export function loadConfig(): Config {
   const provider = (process.env.PROVIDER ?? "groq").toLowerCase();
   const preset = PRESETS[provider] ?? PRESETS.groq;
@@ -105,6 +140,8 @@ export function loadConfig(): Config {
   else if (process.env.STT_MODEL && process.env.STT_BASE_URL) sttKind = "whisper";
   const sttModel = process.env.STT_MODEL ?? (sttKind === preset.stt?.kind ? preset.stt?.model : sttKind === "whisper" ? "whisper-large-v3-turbo" : "gemini-3.8-flash") ?? "";
   return {
+    backups: loadBackups(provider),
+    strategy: (process.env.PROVIDER_STRATEGY ?? "").trim().toLowerCase() === "fastest" ? "fastest" : "failover",
     provider,
     providerLabel: preset.label,
     apiKey,
