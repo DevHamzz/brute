@@ -2,6 +2,7 @@
 import React from "react";
 import { render } from "ink";
 import { loadConfig } from "./config.js";
+import { installCrashGuard } from "./crashguard.js";
 import { runDaemon } from "./daemon.js";
 import { Engine, readLock } from "./engine.js";
 import { JobStore } from "./jobs.js";
@@ -10,6 +11,7 @@ import { ToolHost } from "./tools/host.js";
 import { App } from "./ui/App.js";
 import { WhatsApp } from "./whatsapp.js";
 
+installCrashGuard();
 const command = process.argv[2];
 
 // Commands that don't need an API key.
