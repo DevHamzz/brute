@@ -1,5 +1,5 @@
 import { num, str, type Tool } from "./types.js";
-import { UA, assertPublicUrl, fetchPublic, htmlToReadable, parseDuckDuckGo, type SearchHit } from "../webread.js";
+import { UA, assertPublicUrl, fetchPublic, htmlToReadable, parseDuckDuckGo, type SearchHit } from "../platform/webread.js";
 
 const PAGE = 8000;
 

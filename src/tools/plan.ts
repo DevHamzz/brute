@@ -1,4 +1,4 @@
-import { globToRegExp } from "../permissions.js";
+import { globToRegExp } from "../config/permissions.js";
 import type { Tool } from "./types.js";
 
 /** Tools a plan can never pre-approve: they stay behind their own confirmation every time. */

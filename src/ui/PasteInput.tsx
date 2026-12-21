@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Text, useInput, useStdin } from "ink";
-import { C } from "../theme.js";
+import { C } from "./theme.js";
 
 /** Remove bracketed-paste markers (with or without the ESC that Ink strips) and normalise line endings. */
 export function cleanPaste(s: string): string {

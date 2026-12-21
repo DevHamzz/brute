@@ -1,5 +1,5 @@
-import { describeSchedule, nextRunAfter, parseWhen, slugName, type Job, type JobHub } from "../jobs.js";
-import { globToRegExp } from "../permissions.js";
+import { describeSchedule, nextRunAfter, parseWhen, slugName, type Job, type JobHub } from "../automation/jobs.js";
+import { globToRegExp } from "../config/permissions.js";
 import type { ToolHost } from "./host.js";
 import { num, str, type Tool } from "./types.js";
 

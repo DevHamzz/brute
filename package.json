@@ -14,7 +14,7 @@
     "daemon": "tsx src/index.tsx daemon",
     "stop": "tsx src/index.tsx stop",
     "status": "tsx src/index.tsx status",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "node --import tsx --test \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

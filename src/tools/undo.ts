@@ -1,4 +1,4 @@
-import { describeEntry, listUndo, undoLast } from "../undo.js";
+import { describeEntry, listUndo, undoLast } from "../data/undo.js";
 import type { Tool } from "./types.js";
 
 export const undoTools: Tool[] = [

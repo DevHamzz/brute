@@ -3,8 +3,8 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Config } from "../src/config.js";
-import type { InboundMessage } from "../src/whatsapp.js";
+import type { Config } from "../src/config/config.js";
+import type { InboundMessage } from "../src/channels/whatsapp.js";
 
 /** Point HOME at a fresh temp dir so tests never touch the real ~/.brute. Call once at the top of each test file. */
 export function isolateHome(): string {

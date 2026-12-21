@@ -270,28 +270,23 @@ Add an object to `src/tools/*.ts`:
 ## Layout
 
 ```
-src/index.tsx        entry (TUI, or: daemon | stop | status)
-src/agent.ts         LLM loop; every tool call: rules -> confirm -> run -> audit
-src/engine.ts        owns WhatsApp, remote control, schedules; single-owner lock
-src/remote.ts        phone control: allowlist, approvals, fast commands
-src/jobs.ts          schedules, triggers, scheduler
-src/permissions.ts   rules file    src/audit.ts   audit log
-src/vision.ts        screenshot, grid overlay, vision model
-src/qr.ts            standard QR rendering + PNG fallback
-src/llm.ts           retries, backup model   src/router.ts  fast/strong routing   src/usage.ts  token accounting
-src/crashguard.ts  keeps library errors from killing the process (logged to ~/.brute/errors.log)
-src/undo.ts  src/history.ts  src/dropped.ts  src/clipboard.ts  src/speak.ts  src/stt.ts
-src/doctor.ts  src/webread.ts  src/project.ts  src/tts.ts  src/dashboard.ts
-src/mic.ts  src/talk.ts   microphone capture + voice conversation loop
-src/telegram.ts      Telegram transport (Bot API, no dependency)
-src/theme.ts         palettes (brute, skeuo, paper, mono)
-src/whatsapp.ts      Baileys client
-src/mcp.ts  src/plugins.ts  src/memory.ts
-src/tools/           system, desktop, files, web (fetch_url, web_search, research), browser,
-                     whatsapp, vision, jobs, self, docs, plan, undo, history
-src/ui/              Ink TUI: BrutalBox, Cap, Banner, App, PasteInput (paste-safe input)
-test/                node:test suite (npm test)
-scripts/             demo model, demo app, screenshot generator
+src/index.tsx          entry (TUI, or: daemon | stop | status)
+src/core/              the brain
+  agent.ts             LLM loop; every tool call: rules -> confirm -> run -> audit
+  engine.ts            owns WhatsApp, remote control, schedules; single-owner lock
+  llm.ts  router.ts  usage.ts  queue.ts  retries, failover, streaming; fast/strong routing; tokens
+  daemon.ts  doctor.ts  crashguard.ts   background mode, /doctor, library-error guard
+src/config/            config.ts  settings.ts  paths.ts  permissions.ts  project.ts
+src/data/              memory.ts  history.ts  undo.ts  audit.ts      (what BRUTE remembers and logs)
+src/channels/          whatsapp.ts  telegram.ts  remote.ts  dashboard.ts   (talking to you from outside)
+src/voice/             speak.ts  tts.ts  stt.ts  mic.ts  talk.ts
+src/automation/        jobs.ts  mcp.ts  plugins.ts
+src/platform/          clipboard.ts  dropped.ts  vision.ts  qr.ts  webread.ts
+src/tools/             system, desktop, files, exec, web (fetch_url, web_search, research),
+                       browser, whatsapp, vision, jobs, self, docs, plan, undo, history
+src/ui/                Ink TUI: App, BrutalBox, Cap, Banner, PasteInput, theme
+test/                  mirrors src/ (core, config, channels, voice, automation, platform, ui)
+scripts/               demo model, demo app, screenshot generator
 ```
 
 ## Troubleshooting

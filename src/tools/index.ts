@@ -1,6 +1,6 @@
-import type { Config } from "../config.js";
-import type { JobHub } from "../jobs.js";
-import type { WhatsApp } from "../whatsapp.js";
+import type { Config } from "../config/config.js";
+import type { JobHub } from "../automation/jobs.js";
+import type { WhatsApp } from "../channels/whatsapp.js";
 import { browserTools } from "./browser.js";
 import { desktopTools } from "./desktop.js";
 import { docTools } from "./docs.js";

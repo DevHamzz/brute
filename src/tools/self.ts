@@ -1,7 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { addMemory, forgetMemory, readMemory } from "../memory.js";
-import { pluginDir } from "../paths.js";
+import { addMemory, forgetMemory, readMemory } from "../data/memory.js";
+import { pluginDir } from "../config/paths.js";
 import type { ToolHost } from "./host.js";
 import { str, type Tool } from "./types.js";
 

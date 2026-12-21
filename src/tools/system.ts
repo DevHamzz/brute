@@ -2,8 +2,8 @@ import os from "node:os";
 import { join } from "node:path";
 import { mkdirSync } from "node:fs";
 import { exec, fmt, isMac, isWin, ps } from "./exec.js";
-import { readClipboard, writeClipboard } from "../clipboard.js";
-import { saveScreenshot } from "../vision.js";
+import { readClipboard, writeClipboard } from "../platform/clipboard.js";
+import { saveScreenshot } from "../platform/vision.js";
 import { num, str, type Tool } from "./types.js";
 
 const unsupported = (what: string) => `${what} is only implemented for Windows right now (this is ${process.platform}).`;

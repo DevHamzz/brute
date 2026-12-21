@@ -1,4 +1,4 @@
-import { loadPlugins } from "../plugins.js";
+import { loadPlugins } from "../automation/plugins.js";
 import { closeBrowser } from "./browser.js";
 import type { Tool } from "./types.js";
 

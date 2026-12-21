@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import React from "react";
 import { render } from "ink";
-import { loadConfig } from "./config.js";
-import { installCrashGuard } from "./crashguard.js";
-import { runDaemon } from "./daemon.js";
-import { Engine, readLock } from "./engine.js";
-import { JobStore } from "./jobs.js";
-import { getSettings } from "./settings.js";
+import { loadConfig } from "./config/config.js";
+import { installCrashGuard } from "./core/crashguard.js";
+import { runDaemon } from "./core/daemon.js";
+import { Engine, readLock } from "./core/engine.js";
+import { JobStore } from "./automation/jobs.js";
+import { getSettings } from "./config/settings.js";
 import { ToolHost } from "./tools/host.js";
 import { App } from "./ui/App.js";
-import { WhatsApp } from "./whatsapp.js";
+import { WhatsApp } from "./channels/whatsapp.js";
 
 installCrashGuard();
 const command = process.argv[2];

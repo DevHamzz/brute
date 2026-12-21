@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import type { Config } from "../config.js";
-import { annotate, captureScreenPng, describeImage, saveScreenshot, type Region } from "../vision.js";
+import type { Config } from "../config/config.js";
+import { annotate, captureScreenPng, describeImage, saveScreenshot, type Region } from "../platform/vision.js";
 import { str, type Tool } from "./types.js";
 
 function parseRegion(v: unknown): Region | undefined {

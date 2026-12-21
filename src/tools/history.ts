@@ -1,4 +1,4 @@
-import { formatHits, searchHistory } from "../history.js";
+import { formatHits, searchHistory } from "../data/history.js";
 import { num, str, type Tool } from "./types.js";
 
 export const historyTools: Tool[] = [

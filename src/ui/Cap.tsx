@@ -1,6 +1,6 @@
 import React from "react";
 import { Text } from "ink";
-import { C, currentTheme } from "../theme.js";
+import { C, currentTheme } from "./theme.js";
 
 interface CapProps {
   label: string;

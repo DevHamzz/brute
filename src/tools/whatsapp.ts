@@ -1,4 +1,4 @@
-import type { WhatsApp, WAMessage } from "../whatsapp.js";
+import type { WhatsApp, WAMessage } from "../channels/whatsapp.js";
 import { num, str, type Tool } from "./types.js";
 
 function line(m: WAMessage): string {

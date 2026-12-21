@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Box, Text, measureElement, type DOMElement } from "ink";
-import { C, bevel, currentTheme } from "../theme.js";
+import { C, bevel, currentTheme } from "./theme.js";
 
 interface BrutalBoxProps {
   children: React.ReactNode;

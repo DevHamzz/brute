@@ -2,11 +2,11 @@
 // A QR payload with the same shape and length as WhatsApp's is emitted when you type /wa.
 import React from "react";
 import { render } from "ink";
-import { loadConfig } from "../src/config.js";
-import { Engine } from "../src/engine.js";
+import { loadConfig } from "../src/config/config.js";
+import { Engine } from "../src/core/engine.js";
 import { ToolHost } from "../src/tools/host.js";
 import { App } from "../src/ui/App.js";
-import { WhatsApp } from "../src/whatsapp.js";
+import { WhatsApp } from "../src/channels/whatsapp.js";
 
 const b64 = (n: number, seed: number) =>
   Array.from({ length: n }, (_, i) => "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"[(i * 7 + seed * 13 + ((i * i) % 11)) % 64]).join("");

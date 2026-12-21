@@ -1,6 +1,6 @@
 import React from "react";
 import { Box, Text } from "ink";
-import { C } from "../theme.js";
+import { C } from "./theme.js";
 import { BrutalBox } from "./BrutalBox.js";
 import { Cap } from "./Cap.js";
 
