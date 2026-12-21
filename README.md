@@ -1,6 +1,6 @@
 # BRUTE
 
-A neubrutalist terminal AI agent in TypeScript. Tell it what you want in plain English; it figures out the steps and does them: on your computer, on the web, and in your WhatsApp.
+A neubrutalist terminal AI agent in TypeScript. Tell it what you want in plain English; it figures out the steps and does them: on your computer, on the web, in your WhatsApp and Telegram, and by voice.
 
 ![BRUTE home screen](docs/images/home.png)
 
@@ -19,6 +19,13 @@ BRUTE is not a fixed list of tricks. It has a set of general-purpose "reach" lay
 | **Eyes** | `look_at_screen` captures the screen with a labelled pixel grid; the model reads it and clicks by sight, zooming into regions for precision |
 | **WhatsApp** | link your account with a QR code, read messages, list chats, send |
 | **Your phone as a remote** | message yourself on WhatsApp and BRUTE does it, asking you YES/NO on the phone for dangerous actions |
+| **Research** | `research` searches, opens several sites in parallel and answers with sources; `fetch_url` reads pages, PDFs and long articles |
+| **Voice** | speak to it with `/talk` and it answers out loud; send voice notes from your phone (and get voice notes back with `/voice on`) |
+| **Telegram** | a second, steadier phone remote with pairing, same approvals and rules as WhatsApp |
+| **Several AI providers** | main + backups (Groq, Gemini, OpenRouter, DeepSeek); streaming answers; automatic failover when one is slow or down |
+| **Plan, undo, history** | approve a plan once, `/undo` file changes, search what you asked before |
+| **Dashboard and `/doctor`** | a read-only status page for your phone; one command that finds config mistakes |
+| **Project mode** | a `BRUTE.md` in a folder tells it your stack and rules (only after you trust it) |
 | **Schedules and triggers** | "every weekday at 8am, summarise my inbox", "when Mum messages me urgent, ping me", plus a background daemon |
 | **MCP servers** | plug in any of the existing MCP tool servers (Google Calendar, Gmail, GitHub, Notion, databases, Slack ...) through `~/.brute/mcp.json` |
 | **Self-extending** | when no tool fits, BRUTE writes itself a new plugin (`create_plugin`), loads it instantly and uses it |
@@ -36,12 +43,20 @@ No software can literally do *anything*, but shell + browser + MCP + self-writte
 
 1. Install Node.js 20+ from nodejs.org. For the browser tools you also need Microsoft Edge (already on Windows) or Chrome.
 2. In this folder: `npm install`
-3. Get a **free** API key (any one):
-   - Groq: https://console.groq.com/keys → `PROVIDER=groq`
-   - Gemini: https://aistudio.google.com/apikey → `PROVIDER=gemini`
-   - OpenRouter: https://openrouter.ai/keys → `PROVIDER=openrouter`
-4. Copy `.env.example` to `.env` and fill in `PROVIDER` and `API_KEY`.
-5. `npm start`
+3. Get an API key (any one is enough; two or more gives you automatic backup):
+   - Groq (free tier): https://console.groq.com/keys → `PROVIDER=groq`
+   - Gemini (free tier): https://aistudio.google.com/apikey → `PROVIDER=gemini`
+   - OpenRouter (free `:free` models, limited per day): https://openrouter.ai/keys → `PROVIDER=openrouter`
+   - DeepSeek (paid, very cheap, no free tier): https://platform.deepseek.com → `PROVIDER=deepseek`
+4. Copy `.env.example` to `.env` and fill in `PROVIDER` and `API_KEY`. Example with a backup:
+   ```
+   PROVIDER=groq
+   API_KEY=gsk_...
+   OPENROUTER_API_KEY=sk-or-...
+   ```
+   BRUTE reads `.env` in the folder you run it from first (it wins), then `~/.brute/.env`. Each setting should appear once; if it is repeated, only the last line counts.
+5. `npm start` (or just `brute` if you used the installer), then type `/doctor` to check everything.
+6. Optional: for `/talk` and voice notes install **ffmpeg** (`winget install Gyan.FFmpeg`) and keep `STT=whisper` (needs a Groq key) or `STT=gemini`.
 
 Use Windows Terminal or PowerShell for the best rendering. Free models vary in how well they use tools; if one is flaky, switch `PROVIDER` or set `MODEL`.
 
@@ -68,7 +83,7 @@ Use Windows Terminal or PowerShell for the best rendering. Free models vary in h
 
 ## Voice and Telegram
 
-- **Voice notes.** Send a voice note to BRUTE on WhatsApp or Telegram; it is transcribed (`STT=whisper` on Groq, or Gemini audio), echoed back as `Heard: "…"`, and handled as text marked as possibly misheard. **A voice note can never approve a dangerous action**, so it asks you to type YES or NO, and spoken "/lock" is plain text, not a command. `/speak on` reads replies aloud on the computer; replies are not sent back as voice notes.
+- **Voice notes.** Send a voice note to BRUTE on WhatsApp or Telegram; it is transcribed (`STT=whisper` on Groq, or Gemini audio), echoed back as `Heard: "…"`, and handled as text marked as possibly misheard. **A voice note can never approve a dangerous action**, so it asks you to type YES or NO, and spoken "/lock" is plain text, not a command. `/speak on` reads replies aloud on the computer, and `/voice on` (from your phone) makes BRUTE answer a voice note with a voice note too (see below).
 - **Telegram.** A second, steadier remote. In Telegram message @BotFather, `/newbot`, put the token in `.env` as `TELEGRAM_BOT_TOKEN`, restart, then run `/telegram pair` in BRUTE and send `/pair CODE` to your bot (6 digits, 10 minutes, 5 tries). Only that one private chat is obeyed; strangers get no reply. It uses the same switch (`/remote on`), the same approvals and the same rules as WhatsApp. `/telegram unpair` cuts it off at once.
 
 ## Doctor, streaming, research, projects, voice, dashboard
@@ -145,7 +160,7 @@ Off by default. Turn it on from the laptop with `/remote on`, then open WhatsApp
 - **Only your own chat** can command it (plus numbers you add with `/remote allow 2348012345678`; groups never can).
 - Dangerous actions are approved from the phone: BRUTE messages you the exact action and you reply **YES**, **NO** or **ALWAYS** (this session). Only your own chat can answer, anything else counts as a no, and it expires after 5 minutes. A phone can't create saved rules.
 - Messages older than 2 minutes and duplicates are ignored, there's a 12 commands/minute limit, and BRUTE's own replies (prefixed 🤖) are never read as commands.
-- Instant commands that work even if the LLM is rate limited: `/lock` `/screenshot` `/status` `/jobs` `/audit` `/stop` `/clear` `/off` `/help`. They go through the same permission and audit path.
+- Instant commands that work even if the LLM is rate limited: `/lock` `/screenshot` `/status` `/jobs` `/audit` `/usage` `/undo` `/doctor` `/voice on|off` `/stop` `/clear` `/off` `/help`. They go through the same permission and audit path.
 
 ## Schedules and triggers
 
@@ -168,7 +183,7 @@ npm run status     # is it running? remote on/off? how many jobs?
 npm run stop
 ```
 
-Only one process owns WhatsApp at a time (the TUI or the daemon); a second one still works but without those features. To start the daemon at login on Windows, put a shortcut to `npm run daemon` (run from this folder) in `shell:startup`, or create a Task Scheduler task "At log on".
+Only one process owns WhatsApp at a time (the TUI or the daemon); a second one still works but without those features. `install.ps1` can create the login shortcut for you. By hand on Windows, put a shortcut to `npm run daemon` (run from this folder) in `shell:startup`, or create a Task Scheduler task "At log on".
 
 ## Vision
 
@@ -264,6 +279,7 @@ src/permissions.ts   rules file    src/audit.ts   audit log
 src/vision.ts        screenshot, grid overlay, vision model
 src/qr.ts            standard QR rendering + PNG fallback
 src/llm.ts           retries, backup model   src/router.ts  fast/strong routing   src/usage.ts  token accounting
+src/crashguard.ts  keeps library errors from killing the process (logged to ~/.brute/errors.log)
 src/undo.ts  src/history.ts  src/dropped.ts  src/clipboard.ts  src/speak.ts  src/stt.ts
 src/doctor.ts  src/webread.ts  src/project.ts  src/tts.ts  src/dashboard.ts
 src/mic.ts  src/talk.ts   microphone capture + voice conversation loop
@@ -271,11 +287,31 @@ src/telegram.ts      Telegram transport (Bot API, no dependency)
 src/theme.ts         palettes (brute, skeuo, paper, mono)
 src/whatsapp.ts      Baileys client
 src/mcp.ts  src/plugins.ts  src/memory.ts
-src/tools/           system, desktop, files, web, browser, whatsapp, vision, jobs, self
-src/ui/              Ink TUI: BrutalBox, Cap, Banner, App
+src/tools/           system, desktop, files, web (fetch_url, web_search, research), browser,
+                     whatsapp, vision, jobs, self, docs, plan, undo, history
+src/ui/              Ink TUI: BrutalBox, Cap, Banner, App, PasteInput (paste-safe input)
 test/                node:test suite (npm test)
 scripts/             demo model, demo app, screenshot generator
 ```
+
+## Troubleshooting
+
+Run `/doctor` first; it names the most common problems and the fix.
+
+- **`API key rejected (401)`**: the key doesn't belong to the `PROVIDER` you set (Groq keys start `gsk_`, Gemini `AIza`, OpenRouter `sk-or-`), or `.env` has `PROVIDER`/`API_KEY` twice and the last one wins. Fix the file and restart.
+- **`install.ps1 is not recognized`**: PowerShell needs the path: `.\install.ps1`, or `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+- **Slow or overloaded provider**: add a second key (see Setup); BRUTE switches by itself. `/providers` shows who answered.
+- **WhatsApp `bad-request` or other library errors**: they are logged to `~/.brute/errors.log` and ignored instead of crashing BRUTE.
+- **`/talk` says it needs ffmpeg or speech-to-text**: install ffmpeg and set `STT` (see Setup step 6); set `BRUTE_MIC` if it picks the wrong microphone.
+- **A key was pasted in a chat, screenshot or commit**: treat it as leaked and create a new one in the provider's console.
+
+## Privacy
+
+What leaves your computer: your messages, tool results the model needs, and screenshots (if you use vision) go to your LLM provider; voice sentences go to your speech provider; web searches go to DuckDuckGo. Your history, undo backups, audit log and WhatsApp session stay in `~/.brute`. Keys live in `.env` and are never printed or logged. The dashboard is read-only and only reachable with its secret link; LAN mode is plain HTTP, so use it only on a network you trust.
+
+## What is not supported
+
+**Instagram and Gmail/Calendar are not built in.** Instagram's official API only works for Business/Creator accounts, so for a personal account use the browser tools (sign in yourself in BRUTE's browser window). Gmail and Calendar are available through an MCP server (see above) once you create your own Google OAuth credentials.
 
 ## Tests and what is verified
 
